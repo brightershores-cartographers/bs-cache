@@ -6,15 +6,15 @@ const $ = (s) => document.querySelector(s);
 const PX = 8; // prerendered pixels per tile
 
 // ---- palettes ------------------------------------------------------------------------------------------------
-// Ground slots (site.ts): 0 and 1 are the two main ground materials of a room, 2+ rarer ones. What they show
+// Ground slots (site.ts): 0 and 1 are the two main ground materials of a room, 2 is water, 3+ rarer ones. What they show
 // depends on the environment (outdoors 0 is dirt paths and 1 grass; in streets 1 is the cobbles; indoors 1 is the
 // floor). The textures aren't decoded, so the colours are chosen per kind of area.
 const ZONES = {
-  outdoor: { label: 'Outdoors', slots: [[201, 186, 128], [128, 141, 76], [190, 170, 118], [150, 150, 136], [112, 128, 140]], border: 'path' },
-  town: { label: 'Town & docks', slots: [[124, 136, 82], [204, 190, 140], [186, 170, 130], [150, 150, 140], [112, 128, 140]], border: 'path' },
+  outdoor: { label: 'Outdoors', slots: [[201, 186, 128], [128, 141, 76], [58, 92, 104], [150, 150, 136], [112, 128, 140]], border: 'path' },
+  town: { label: 'Town & docks', slots: [[124, 136, 82], [204, 190, 140], [58, 92, 104], [150, 150, 140], [112, 128, 140]], border: 'path' },
   interior: { label: 'Interiors', slots: null, border: 'stone' },
-  cave: { label: 'Caves & mines', slots: [[96, 90, 104], [128, 118, 124], [140, 126, 104], [110, 110, 118], [90, 104, 120]], border: 'rock' },
-  water: { label: 'Sewers & lakes', slots: [[78, 108, 116], [118, 146, 144], [140, 150, 120], [100, 110, 116], [80, 100, 130]], border: 'stone' },
+  cave: { label: 'Caves & mines', slots: [[96, 90, 104], [128, 118, 124], [58, 92, 104], [110, 110, 118], [90, 104, 120]], border: 'rock' },
+  water: { label: 'Sewers & lakes', slots: [[78, 108, 116], [118, 146, 144], [58, 92, 104], [100, 110, 116], [80, 100, 130]], border: 'stone' },
 };
 // interior floors: the game gives each building its own carpet or boards; these alternate between rooms
 const INTERIOR = [[112, 52, 58], [94, 90, 68], [124, 130, 112], [120, 92, 64], [84, 96, 108], [104, 78, 96], [98, 104, 74]];
@@ -25,6 +25,8 @@ const KEYWORDS = [
   ['town', /waterfront|pier|boardwalk|market|harbou?r|dock|wharf|street|square|plaza|alley|landing|quay|ferry|gate|bridge|district|avenue|lane/i],
 ];
 const classify = (name) => (KEYWORDS.find(([, re]) => re.test(name)) ?? ['outdoor'])[0];
+/** boards over water: piers and boat decks */
+const WOOD = [112, 84, 62];
 const ZONE_ORDER = ['outdoor', 'town', 'water', 'cave', 'interior'];
 
 const MARKERS = [
@@ -103,8 +105,11 @@ function renderRoom(r) {
       if (ch < 'a') continue; // floor cells only; the frame stands for the walls
       const slot = ground ? +ground[y * w + x] : 1;
       const lv = ch.charCodeAt(0) - 97;
+      const wet = (i) => ground?.[i] === '2';
+      // raised walkable cells in a bay, or on or next to water, are boards: a pier or a boat's deck
+      const boards = r.zone !== 'interior' && lv >= 2 && (r.wet > 0.3 || wet(y * w + x) || [y * w + x - 1, y * w + x + 1, (y - 1) * w + x, (y + 1) * w + x].some(wet));
       // a hint of height: raised floor slightly lighter
-      const base = mix(slots[Math.min(slot, slots.length - 1)], [255, 250, 235], clamp((lv - 1) * 0.025, -0.05, 0.12));
+      const base = boards ? mix(WOOD, [0, 0, 0], (lv % 2) * 0.06) : mix(slots[Math.min(slot, slots.length - 1)], [255, 250, 235], clamp((lv - 1) * 0.025, -0.05, 0.12));
       const cell = 1 + (hash(x + r.x, y + r.y) - 0.5) * 0.05;
       for (let py = 0; py < PX; py++)
         for (let px = 0; px < PX; px++) {
@@ -164,6 +169,7 @@ export async function initMap() {
       if (n) (r.cx = r.x + sx / n + 0.5), (r.cy = r.y + sy / n + 0.5);
     }
     r.area = r.tiles ? [...r.tiles].filter((c) => c >= 'a').length : (r.w - 2) * (r.h - 2);
+    r.wet = r.tiles && r.ground ? [...r.tiles].filter((c, i) => c >= 'a' && r.ground[i] === '2').length / r.area : 0;
     r.markers = [];
     r.top = r.rings?.[0] ? Math.min(...r.rings[0].map(([, y]) => y)) : r.y + 1;
   }
@@ -295,9 +301,26 @@ export async function initMap() {
 
   /** Frame along a room's outline: thin path-coloured edge outdoors, a stone wall around buildings. */
   function frame(r) {
-    const kind = ZONES[r.zone].border, p = r.path;
+    const kind = r.zone !== 'interior' && r.wet > 0.3 ? 'shore' : ZONES[r.zone].border, p = r.path;
     const px = 1 / scale;
     ctx.lineJoin = 'miter';
+    if (kind === 'shore') {
+      // light rim of a water area
+      ctx.strokeStyle = '#1a2a30';
+      ctx.lineWidth = Math.max(0.3, 4 * px);
+      ctx.stroke(p);
+      ctx.strokeStyle = '#7fb4c2';
+      ctx.lineWidth = Math.max(0.16, 2 * px);
+      ctx.stroke(p);
+      if (scale >= 8) {
+        ctx.strokeStyle = '#b6dbe2';
+        ctx.lineWidth = Math.max(0.05, 1 * px);
+        ctx.setLineDash([0.25, 0.25]);
+        ctx.stroke(p);
+        ctx.setLineDash([]);
+      }
+      return;
+    }
     if (kind === 'path') {
       ctx.strokeStyle = '#2a2015';
       ctx.lineWidth = Math.max(0.3, 3.2 * px);
@@ -483,19 +506,35 @@ export async function initMap() {
       }
     }
     if (scale >= 3) {
-      // fences: dark edge, then wooden rails with a gap between posts, like the game map
+      // fences: a wooden rail with a post at every tile corner, like the game map
       const px = 1 / scale;
-      ctx.beginPath();
-      for (const r of vis) for (const [ax, ay, bx, by] of r.fences ?? []) ctx.moveTo(ax, ay), ctx.lineTo(bx, by);
+      const rail = new Path2D(), posts = new Path2D();
+      const R = clamp(0.09, 2 * px, 4 * px);
+      for (const r of vis)
+        for (const [ax, ay, bx, by] of r.fences ?? []) {
+          rail.moveTo(ax, ay);
+          rail.lineTo(bx, by);
+          if (scale < 10) continue;
+          const n = Math.abs(bx - ax) + Math.abs(by - ay);
+          for (let k = 0; k <= n; k++) {
+            const x = ax + Math.sign(bx - ax) * k, y = ay + Math.sign(by - ay) * k;
+            posts.moveTo(x + R, y);
+            posts.arc(x, y, R, 0, Math.PI * 2);
+          }
+        }
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = 'rgba(36,22,10,.9)';
+      ctx.lineWidth = Math.max(0.1, 4 * px);
+      ctx.stroke(rail);
+      ctx.strokeStyle = '#b07c46';
+      ctx.lineWidth = Math.max(0.05, 2 * px);
+      ctx.stroke(rail);
+      ctx.fillStyle = '#c99a62';
+      ctx.strokeStyle = 'rgba(36,22,10,.9)';
+      ctx.lineWidth = Math.max(0.03, 1.2 * px);
+      ctx.fill(posts);
+      ctx.stroke(posts);
       ctx.lineCap = 'butt';
-      ctx.strokeStyle = 'rgba(40,24,10,.85)';
-      ctx.lineWidth = Math.max(0.09, 3.4 * px);
-      ctx.stroke();
-      ctx.strokeStyle = '#a3713f';
-      ctx.lineWidth = Math.max(0.05, 1.8 * px);
-      ctx.setLineDash(scale >= 10 ? [0.42, 0.08] : []);
-      ctx.stroke();
-      ctx.setLineDash([]);
     }
     for (const r of vis) if (r.path) frame(r);
     if (hover?.room?.path && hover.room !== sel) {
