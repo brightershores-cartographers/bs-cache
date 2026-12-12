@@ -138,6 +138,7 @@ export async function initMap() {
     }
     r.area = r.tiles ? [...r.tiles].filter((c) => c >= 'a').length : (r.w - 2) * (r.h - 2);
     r.markers = [];
+    r.top = r.rings?.[0] ? Math.min(...r.rings[0].map(([, y]) => y)) : r.y + 1;
   }
   const order = [...rooms].sort((a, b) => ZONE_ORDER.indexOf(a.zone) - ZONE_ORDER.indexOf(b.zone) || b.area - a.area);
   for (const r of rooms) r.bitmap = renderRoom(r);
@@ -145,7 +146,7 @@ export async function initMap() {
   const kinds = ['npc', 'foe', 'tree', 'obj'];
   const markers = rawMarkers.map(([k, name, x, y, ri]) => ({ kind: kinds[k], name, x, y, room: rooms[ri] }));
   for (const m of markers) m.room?.markers.push(m);
-  const show = { labels: true, contents: true, doors: true, grid: true, npc: false, foe: false, tree: false, obj: false };
+  const show = { labels: true, contents: true, doors: true, grid: true, npc: true, foe: true, tree: true, obj: true };
 
   // ---- view --------------------------------------------------------------------------------------------------
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
@@ -281,6 +282,8 @@ export async function initMap() {
 
   // exits are drawn as doors already
   const EXIT_OBJECTS = new Set(['Door', 'Gap', 'Doorway', 'Exit', 'Entrance']);
+  /** zoom (pixels per tile) from which rooms show their dots' names instead of a contents panel */
+  const CLOSE = 20;
   const MAX_ROWS = 6, ROW = 21, PANEL_W = 190;
   /** Name plaque (and contents panel) of a room, or null if it doesn't fit. */
   function plaque(r, withRows) {
@@ -468,7 +471,29 @@ export async function initMap() {
       placed.push([x, y, w, h]);
       return true;
     };
-    // marker dots (off by default; the plaques list the same things)
+    // Plaques are laid out first (they win collisions) and drawn last. Up close the contents panel is dropped,
+    // since the dots and their names show the same things, and the name moves above the room.
+    const plaques = [];
+    if (show.labels) {
+      const close = scale >= CLOSE;
+      const withRows = show.contents && scale >= 12 && !close;
+      // selected room first, then big rooms
+      const ranked = [...vis].sort((a, b) => (b === sel) - (a === sel) || b.area - a.area);
+      for (const r of ranked) {
+        const span = Math.sqrt(r.area) * scale;
+        if (r !== sel && span < (scale < 5 ? 26 : 42)) continue;
+        let P = plaque(r, withRows && (r === sel || span >= 110));
+        const place = (Q) => {
+          const hgt = Q.th + (Q.ph ? Q.ph - 6 : 0), wid = Math.max(Q.tw, Q.pw);
+          const cx = sx(r.cx), cy = close ? sy(r.top) - hgt / 2 - 6 : sy(r.cy);
+          return free(cx - wid / 2, cy - hgt / 2, wid, hgt) ? [Q, cx, cy] : null;
+        };
+        let at = place(P);
+        if (!at && P.ph) at = place((P = plaque(r, false)));
+        if (at) plaques.push(at);
+      }
+    }
+    // marker dots
     const dots = MARKERS.some((m) => show[m.key]);
     if (dots && scale >= 2.5) {
       const size = clamp(scale * 0.3, 2.4, 7);
@@ -479,7 +504,7 @@ export async function initMap() {
           const px = sx(m.x + 0.5), py = sy(m.y + 0.5);
           if (px < -10 || py < -10 || px > b.width + 10 || py > b.height + 10) continue;
           drawMarker(m, px, py, hover?.marker === m ? size * 1.4 : size);
-          if (scale >= 18) labelled.push([m, px, py]);
+          if (scale >= CLOSE) labelled.push([m, px, py]);
         }
       ctx.font = '600 11px system-ui, sans-serif';
       ctx.textAlign = 'center';
@@ -506,28 +531,7 @@ export async function initMap() {
       ctx.stroke();
       drawMarker(focus, px, py, size);
     }
-    if (show.labels) {
-      const withRows = show.contents && scale >= 16;
-      // selected room first, then big rooms, so they win collisions
-      const ranked = [...vis].sort((a, b) => (b === sel) - (a === sel) || b.area - a.area);
-      for (const r of ranked) {
-        const span = Math.sqrt(r.area) * scale;
-        if (r !== sel && span < (scale < 5 ? 26 : 42)) continue;
-        let P = plaque(r, withRows && (r === sel || span >= 110));
-        const cx = sx(r.cx), cy = sy(r.cy);
-        const fits = (Q) => {
-          const hgt = Q.th + (Q.ph ? Q.ph - 6 : 0), wid = Math.max(Q.tw, Q.pw);
-          return free(cx - wid / 2, cy - hgt / 2, wid, hgt);
-        };
-        if (!fits(P)) {
-          // fall back to the bare name
-          if (!P.ph) continue;
-          P = plaque(r, false);
-          if (!fits(P)) continue;
-        }
-        drawPlaque(P, cx, cy);
-      }
-    }
+    for (const [P, cx, cy] of plaques) drawPlaque(P, cx, cy);
     drawMini();
     saveHash();
   }
