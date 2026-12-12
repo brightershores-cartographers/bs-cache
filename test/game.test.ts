@@ -1,0 +1,41 @@
+// Runs against a local install (BS_GAME_DIR or the default Steam folder); skipped when it is missing.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { DEFAULT_GAME_DIR, GameFiles } from '../src/bundles.ts';
+import { Datatable } from '../src/datatable.ts';
+import { findRooms, roomGrid } from '../src/rooms.ts';
+import { parseImageEntry } from '../src/images.ts';
+import { unsplit } from '../src/formats/bcn.ts';
+
+const dir = process.env.BS_GAME_DIR ?? DEFAULT_GAME_DIR;
+const have = fs.existsSync(`${dir}/assetBundle0`);
+
+test('unsplit rebuilds BC1 blocks from endpoint and index streams', () => {
+  const split = Uint8Array.from([1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 16, 17, 18]);
+  assert.deepEqual([...unsplit('bc1', split)], [1, 2, 3, 4, 11, 12, 13, 14, 5, 6, 7, 8, 15, 16, 17, 18]);
+});
+
+test('datatable header and pool', { skip: !have && 'game files not found' }, () => {
+  const dt = new Datatable(new GameFiles(dir).datatable());
+  assert.ok(dt.glyphs.length > 1000);
+  assert.ok(dt.symbols.includes('$none'));
+  assert.ok(dt.pool.firstOfTag.get(0x0a)! > 0, 'ints follow the tag-2 run');
+});
+
+test('rooms decode with positions and grids', { skip: !have && 'game files not found' }, () => {
+  const files = new GameFiles(dir);
+  const rooms = findRooms(new Datatable(files.datatable()));
+  assert.ok(rooms.length > 400, `${rooms.length} rooms`);
+  const office = rooms.find((r) => r.name === "Captain Degreene's Office");
+  assert.deepEqual(office && [office.x, office.y], [0, 0], 'the tutorial office is the world origin');
+  const tg = rooms.find((r) => r.name === 'Training Ground')!;
+  assert.deepEqual([tg.x, tg.y, tg.width, tg.height], [-6, 8, 24, 19]);
+  assert.equal(roomGrid(files, tg)?.cells.length, 24 * 19);
+});
+
+test('image tables', { skip: !have && 'game files not found' }, () => {
+  const b3 = new GameFiles(dir).bundle(3);
+  const e = parseImageEntry(2, b3.stored(2));
+  assert.ok(e && e.images.length > 0);
+});

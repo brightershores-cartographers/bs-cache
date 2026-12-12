@@ -1,0 +1,194 @@
+#!/usr/bin/env node
+// bs-cache: read and dump Brighter Shores asset bundles.
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { parseArgs } from 'node:util';
+import { BUNDLE_NAMES, DEFAULT_GAME_DIR, GameFiles } from './bundles.ts';
+import { Datatable } from './datatable.ts';
+import { imageEntries, subImagePng, IMAGE_FORMATS } from './images.ts';
+import { splitShaders } from './shaders.ts';
+import { findRooms, roomEnvironment, roomGrid } from './rooms.ts';
+import { DEV_MAP_2024, toDevMap } from './export/devmap.ts';
+import { TAG } from './values.ts';
+
+const USAGE = `usage: bs-cache <command> [--game <dir>] [--out <dir>] [options]
+
+commands:
+  info                 bundle sizes and entry counts
+  dump <bundle>        write every entry of assetBundle<bundle>, decompressed, to <out>/b<bundle>/<i>.bin
+  images [--mips]      decode assetBundle3 to PNG (largest level only unless --mips); writes images.json
+  shaders              split assetBundle4/7 into DXBC blobs
+  audio                write assetBundle8 entries with their header fields (audio.json)
+  strings              glyph table, $symbols and every string in the datatable pool (strings.json)
+  rooms [--grids]      rooms with world position and size (rooms.json); --grids adds tile codes
+  devmap [--seed <dir>] rooms as dev-map Rooms/*.json files (one per region). --seed points at the dev-map's
+                       src/components/Map/Rooms: rooms already listed there anchor each region, which keeps
+                       overlapping areas of other episodes (mines, interiors) out of it
+
+--game defaults to ${DEFAULT_GAME_DIR}
+--out defaults to ./out`;
+
+const { values: opt, positionals } = parseArgs({
+  allowPositionals: true,
+  options: {
+    game: { type: 'string', default: process.env.BS_GAME_DIR ?? DEFAULT_GAME_DIR },
+    out: { type: 'string', default: 'out' },
+    mips: { type: 'boolean', default: false },
+    grids: { type: 'boolean', default: false },
+    seed: { type: 'string' },
+    help: { type: 'boolean', short: 'h', default: false },
+  },
+});
+
+const [cmd, ...args] = positionals;
+if (!cmd || opt.help) {
+  console.log(USAGE);
+  process.exit(cmd ? 0 : 1);
+}
+
+const files = new GameFiles(opt.game!);
+const out = opt.out!;
+const mkdir = (d: string) => fs.mkdirSync(d, { recursive: true });
+const writeJson = (file: string, data: unknown) => {
+  mkdir(path.dirname(file));
+  fs.writeFileSync(file, JSON.stringify(data, (_k, v) => (typeof v === 'bigint' ? v.toString(16).padStart(16, '0') : v), 1));
+  console.log(`wrote ${file}`);
+};
+
+switch (cmd) {
+  case 'info': {
+    for (let i = 0; i <= 8; i++) {
+      const b = files.bundle(i);
+      console.log(`assetBundle${i}  ${BUNDLE_NAMES[i]!.padEnd(15)} ${String(b.count).padStart(6)} entries  ${(b.buf.length / 1e6).toFixed(1).padStart(7)} MB`);
+    }
+    const dt = new Datatable(files.datatable());
+    console.log(`datatable: ${dt.buf.length} bytes, ${dt.glyphs.length} glyphs, ${dt.symbols.length} symbols, ${dt.named.length} named nodes, pool of ${dt.pool.values.length} values at ${dt.pool.start}`);
+    break;
+  }
+
+  case 'dump': {
+    const i = Number(args[0]);
+    if (!(i >= 0 && i <= 8)) throw new Error('dump needs a bundle number 0-8');
+    const b = files.bundle(i);
+    const dir = path.join(out, `b${i}`);
+    mkdir(dir);
+    if (i === 0) fs.writeFileSync(path.join(dir, '0.bin'), files.datatable());
+    else for (let k = 0; k < b.count; k++) fs.writeFileSync(path.join(dir, `${k}.bin`), b.data(k));
+    console.log(`wrote ${b.count} entries to ${dir}`);
+    break;
+  }
+
+  case 'images': {
+    const dir = path.join(out, 'images');
+    mkdir(dir);
+    const manifest: unknown[] = [];
+    let written = 0, skipped = 0;
+    for (const { entry, stored, index } of imageEntries(files)) {
+      if (!entry) {
+        manifest.push({ index, image: false, size: stored.length });
+        continue;
+      }
+      // A set holds mip chains; keep the largest image of each chain unless --mips.
+      const imgs = entry.images.map((img, k) => ({ ...img, k }));
+      const keep = opt.mips ? imgs : imgs.filter((_img, k) => isChainEnd(imgs, k));
+      const files_: string[] = [];
+      for (const img of keep) {
+        const png = subImagePng(stored, img);
+        if (!png) {
+          skipped++;
+          continue;
+        }
+        const name = entry.images.length === 1 ? `${index}.png` : `${index}_${img.k}.png`;
+        fs.writeFileSync(path.join(dir, name), png);
+        files_.push(name);
+        written++;
+      }
+      manifest.push({
+        index,
+        images: entry.images.map((img) => ({ format: IMAGE_FORMATS[img.format] ?? `0x${img.format.toString(16)}`, width: img.width, height: img.height })),
+        files: files_,
+      });
+    }
+    writeJson(path.join(out, 'images.json'), manifest);
+    console.log(`${written} PNGs, ${skipped} skipped`);
+    break;
+  }
+
+  case 'shaders': {
+    for (const i of [4, 7]) {
+      const b = files.bundle(i);
+      const dir = path.join(out, BUNDLE_NAMES[i]!);
+      mkdir(dir);
+      let n = 0;
+      for (let k = 0; k < b.count; k++) splitShaders(b.data(k)).forEach((s, j) => (fs.writeFileSync(path.join(dir, `${k}_${j}.dxbc`), s), n++));
+      console.log(`wrote ${n} shaders to ${dir}`);
+    }
+    break;
+  }
+
+  case 'audio': {
+    const b = files.bundle(8);
+    const dir = path.join(out, 'audio');
+    mkdir(dir);
+    const manifest = [];
+    for (let k = 0; k < b.count; k++) {
+      const d = b.data(k);
+      fs.writeFileSync(path.join(dir, `${k}.bin`), d);
+      // header layout not fully known: first byte looks like the codec, second the channel count
+      manifest.push({ index: k, size: d.length, codec: d[0], channels: d[1], head: d.subarray(0, 16).toString('hex') });
+    }
+    writeJson(path.join(out, 'audio.json'), manifest);
+    break;
+  }
+
+  case 'strings': {
+    const dt = new Datatable(files.datatable());
+    const strings = dt.pool.values.filter((v) => v.tag === TAG.string).map((v) => dt.text(v.v));
+    writeJson(path.join(out, 'strings.json'), {
+      glyphs: dt.glyphs.map((g, i) => ({ code: i, text: g.text, alt: g.alt.length ? g.alt : undefined })),
+      symbols: dt.symbols,
+      strings,
+    });
+    console.log(`${strings.length} strings, ${dt.symbols.length} symbols`);
+    break;
+  }
+
+  case 'rooms': {
+    const dt = new Datatable(files.datatable());
+    const rooms = findRooms(dt);
+    const data = rooms.map((r) => {
+      const g = opt.grids ? roomGrid(files, r) : null;
+      return { ...r, environment: roomEnvironment(files, r), grid: g?.cells };
+    });
+    writeJson(path.join(out, 'rooms.json'), data);
+    console.log(`${rooms.length} rooms`);
+    break;
+  }
+
+  case 'devmap': {
+    const dt = new Datatable(files.datatable());
+    const seeds: Record<string, Set<string>> = {};
+    if (opt.seed) {
+      for (const region of DEV_MAP_2024.regions) {
+        const file = path.join(opt.seed, `${region.name}.json`);
+        if (fs.existsSync(file)) seeds[region.name] = new Set((JSON.parse(fs.readFileSync(file, 'utf8')) as { name: string }[]).map((r) => r.name));
+      }
+    }
+    const rooms = findRooms(dt);
+    const env = new Map(rooms.map((r) => [r, roomEnvironment(files, r)]));
+    const byRegion = toDevMap(rooms, DEV_MAP_2024, seeds, env);
+    for (const [region, rooms] of Object.entries(byRegion)) writeJson(path.join(out, 'devmap', 'Rooms', `${region}.json`), rooms);
+    break;
+  }
+
+  default:
+    console.error(`unknown command ${cmd}\n\n${USAGE}`);
+    process.exit(1);
+}
+
+/** Mip levels are stored smallest first; a chain ends where the next image is not larger. */
+function isChainEnd(imgs: { width: number; height: number }[], k: number): boolean {
+  const cur = imgs[k]!, next = imgs[k + 1];
+  return !next || next.width * next.height <= cur.width * cur.height;
+}

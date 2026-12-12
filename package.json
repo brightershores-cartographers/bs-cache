@@ -1,0 +1,22 @@
+{
+  "name": "bs-cache",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Readers and dumpers for Brighter Shores asset bundles (assetBundle0-8)",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "bs-cache": "./src/cli.ts"
+  },
+  "scripts": {
+    "cli": "node src/cli.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "typescript": "^5.9.3"
+  }
+}
