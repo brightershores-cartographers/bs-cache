@@ -136,15 +136,21 @@ export interface DevMapMarker {
   y: number;
 }
 
+/** Default marker icons, from the dev-map's icon set: NPCs by whether they're named, trees, other objects. */
+export function defaultIcon(m: { name: string | null; kind?: string }): string {
+  if (m.kind === 'object') return m.name && /(Tree|Brambles|Bamboo)$/.test(m.name) ? 'woodcutter.png' : 'interactable.png';
+  return m.name ? 'npc_purple.png' : 'npc_gray.png';
+}
+
 /**
  * Markers in the dev-map's format (src/components/Map/Markers/*.json), grouped like the rooms: each marker takes
  * the offset of its room's region. Identical name + tile pairs (the same NPC in several quest states) are merged.
  */
 export function markersToDevMap(
-  markers: { name: string | null; room: Room; x: number; y: number }[],
+  markers: { name: string | null; kind?: string; room: Room; x: number; y: number }[],
   regions: Map<Room, Region>,
   opts: DevMapOptions,
-  icon: (m: { name: string | null }) => string = (m) => (m.name ? 'npc_purple.png' : 'npc_gray.png'),
+  icon: (m: { name: string | null; kind?: string }) => string = defaultIcon,
 ): Record<string, DevMapMarker[]> {
   const out: Record<string, DevMapMarker[]> = {};
   const seen = new Set<string>();

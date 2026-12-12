@@ -11,9 +11,9 @@
 //     26:<room id>  <position>  0c  $chunk  $any <facing> ... 0c <name> ...
 // where <position> is a class-669 struct (x, y, level, facing), inline or as a reference to a pool node, in
 // the tile grid of the room (grid cell 0,0 is one tile up-left of the room's interior, as in rooms.ts). The name
-// is a string for named NPCs; generic ones (foes, fishing spots, training dummies) reference a text object that
-// isn't decoded, so their name is null. An NPC has one placement per quest state, so the same name can show up
-// in several places.
+// is a string for named NPCs; generic ones (foes, fishing spots) reference a record whose name comes from the
+// category lists (records.ts → categoryNames). The rest (training dummies, a few others) stay unnamed. An NPC
+// has one placement per quest state, so the same name can show up in several places.
 //
 // Room ids. Room records don't hold their own id. Each lists, after the $all symbol, the ids of the rooms its
 // exits lead to, and its assetBundle2 entry gives every exit's tile and the tile it arrives at in the other room.
@@ -22,6 +22,7 @@
 import type { GameFiles } from './bundles.ts';
 import type { Datatable } from './datatable.ts';
 import { Reader } from './reader.ts';
+import { categoryNames } from './records.ts';
 import { findRooms, type Room } from './rooms.ts';
 import { readPool, readValue, readValues, TAG, type Value } from './values.ts';
 
@@ -72,7 +73,23 @@ export interface PoolObjects {
   end: number;
 }
 
+const objectsCache = new WeakMap<Datatable, PoolObjects>();
+const tailCache = new WeakMap<Datatable, LooseValue[]>();
+
+/** Loose values from the end of the calibrated objects to the end of the datatable (records), cached. */
+export function recordValues(dt: Datatable): LooseValue[] {
+  let v = tailCache.get(dt);
+  if (!v) tailCache.set(dt, (v = readLoose(dt.buf, poolObjects(dt).end, dt.buf.length)));
+  return v;
+}
+
 export function poolObjects(dt: Datatable): PoolObjects {
+  let o = objectsCache.get(dt);
+  if (!o) objectsCache.set(dt, (o = readPoolObjects(dt)));
+  return o;
+}
+
+function readPoolObjects(dt: Datatable): PoolObjects {
   const b = dt.buf;
   const start = resync(b, dt.pool.end);
   const scanEnd = Math.min(b.length, start + 4_000_000);
@@ -123,7 +140,7 @@ function resync(b: Buffer, from: number): number {
 }
 
 export interface NpcSpawn {
-  /** null when the name is composed at run time (generic foes) */
+  /** null when the name isn't resolved */
   name: string | null;
   roomId: number;
   /** tile in the room's grid (cell 0,0 is one tile up-left of the interior) */
@@ -136,7 +153,7 @@ export interface NpcSpawn {
   at: number;
 }
 
-export function npcSpawns(dt: Datatable, objects = poolObjects(dt)): NpcSpawn[] {
+export function npcSpawns(dt: Datatable, objects = poolObjects(dt), categories: Map<number, string> = new Map()): NpcSpawn[] {
   const pool = dt.pool;
   const res = (v: LooseValue | undefined) => (v && v.tag === TAG.ref && !v.raw ? pool.get(v.v[0]!) : v);
   const chunk = dt.symbols.indexOf('$chunk');
@@ -155,7 +172,7 @@ export function npcSpawns(dt: Datatable, objects = poolObjects(dt)): NpcSpawn[] 
     }
     return null;
   };
-  const vals = readLoose(dt.buf, objects.end, dt.buf.length);
+  const vals = objects === poolObjects(dt) ? recordValues(dt) : readLoose(dt.buf, objects.end, dt.buf.length);
   const out: NpcSpawn[] = [];
   for (let i = 0; i < vals.length; i++) {
     const v = vals[i]!;
@@ -170,6 +187,7 @@ export function npcSpawns(dt: Datatable, objects = poolObjects(dt)): NpcSpawn[] 
       const f = vals.slice(i + 1, i + 12).findIndex((x) => x.tag === TAG.false);
       const t = f >= 0 ? res(vals[i + 2 + f]) : undefined;
       if (t?.tag === TAG.string) name = dt.text(t.v).replace(/\s+/g, ' ').trim() || null;
+      else if (t?.tag === TAG.dtRef) name = categories.get(t.v[0]!) ?? null;
       out.push({ name, roomId: room.v[0]!, ...p, at: v.at });
       break;
     }
@@ -269,7 +287,7 @@ export function solveRoomIds(dt: Datatable, files: GameFiles, rooms: Room[], obj
 
 export interface Marker {
   name: string | null;
-  kind: 'npc';
+  kind: 'npc' | 'object';
   room: Room;
   /** world tile */
   x: number;
@@ -281,7 +299,7 @@ export interface Marker {
 /** NPC markers in world tiles. Placements whose room id can't be resolved are dropped. */
 export function npcMarkers(dt: Datatable, files: GameFiles, rooms: Room[] = findRooms(dt)): { markers: Marker[]; unresolved: number } {
   const objects = poolObjects(dt);
-  const spawns = npcSpawns(dt, objects);
+  const spawns = npcSpawns(dt, objects, categoryNames(dt));
   const ids = solveRoomIds(dt, files, rooms, objects);
   const markers: Marker[] = [];
   let unresolved = 0;

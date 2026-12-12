@@ -7,7 +7,7 @@ TypeScript running directly on Node ≥ 24 (built-in zstd and type stripping). I
 node src/cli.ts info                      # bundles, entry counts, datatable summary
 node src/cli.ts rooms --grids             # out/rooms.json: every room, world position, size, tile grid
 node src/cli.ts devmap --seed ../bs-dev-map/src/components/Map/Rooms   # dev-map Rooms/*.json and Markers/*.json
-node src/cli.ts markers                   # out/markers.json: NPC placements (name, room, world tile, level)
+node src/cli.ts markers                   # out/markers.json: NPC placements and objects (name, room, world tile)
 node src/cli.ts images [--mips] [--png]   # out/images/*.webp (quality 90) or *.png + out/images.json
 node src/cli.ts strings                   # glyph table, $symbols, every datatable string
 node src/cli.ts shaders                   # DXBC blobs
@@ -26,10 +26,12 @@ The `gh-pages` branch holds the built site: https://brightershores-cartographers
 2. `node src/cli.ts devmap --seed <dev-map>/src/components/Map/Rooms`
 3. Copy `out/devmap/Rooms/hopeport.json` and `hopeforest.json` over the dev-map's files. `other.json` holds every room
    outside those two areas: Mine of Mantuban, Crenopolis, Stonemaw, and so on.
-4. `out/devmap/Markers/*.json` has the NPC markers in the dev-map's marker format, split the same way. Named NPCs get
-   `npc_purple.png`; generic ones (foes, fishing spots, training dummies) are named `?` with `npc_gray.png`. Every
-   quest state of an NPC has its own placement, so expect a few extra markers per quest NPC (the Captain at his
-   office door during the tutorial, and so on).
+4. `out/devmap/Markers/*.json` has the NPC and object markers in the dev-map's marker format, split the same way.
+   Named NPCs get `npc_purple.png`; NPCs whose name didn't resolve are named `?` with `npc_gray.png`. Objects (trees,
+   trunks, chests, banks, ground items, ...) get `woodcutter.png` for trees, brambles and bamboo and
+   `interactable.png` otherwise; pick better icons by hand where it matters. Every quest state of an NPC has its own
+   placement, so expect a few extra markers per quest NPC (the Captain at his office door during the tutorial, and
+   so on).
 
 Rooms come out as their floor outline (`src/outline.ts`, see below); `--rects` writes interior rectangles instead.
 Positions match the hand-drawn polygons to within a tile. Overlaid on the dev-map's stitched in-game map, the
@@ -112,10 +114,41 @@ this way. Placements in the other ids (about a fifth: rooms findRooms misses, an
 left out. Against the dev-map's hand-placed markers: around the Training Ground and Barracks the named NPCs and
 the dummies land on the same tiles; 26 of 65 named dev-map NPCs match a placement exactly. The rest weren't checked
 one by one; likely causes are other quest states, wandering foes, and rooms whose id didn't resolve.
+Generic NPCs (foes, fishing spots, dummies) have a record id in their name slot instead of a string; it is
+resolved through category names (below), which names about 1,600 of the 1,840 placements in found rooms.
+
+**Record index and category names** (`src/records.ts`). Between the named-node table and the pool, the datatable
+has one entry per record id: a count, then per record a few varints, the id itself (0, 1, 2, ...) and a short
+trailer. Newer records read `[extra] <kind> <group> -1 <rank> <id>`: records created together share a group (low
+24 bits), and rank orders them inside it. Entries vary in length, so each is found by searching for the next id.
+Category lists, `"<name>" [one value] 20:<n> <id> <id> ...`, give their first member the category's name; that is
+how foes, gathering spots and items get names.
+
+**Object placements** (`src/placements.ts`). A room's bundle-2 entry starts with a pool of n value *trees*
+(composites with their fields), and references inside the entry index those trees. The room body starts with
+width, height and layer count (height steps). Further on, a list of width × height × layers slots holds what
+stands on each tile as class-422 structs `{422 <record id> <variant> <flags> <offset> <list> <int>}`; the class-144
+offset moves the object by whole tiles. Lists of the same size with only a few distinct ids are terrain.
+
+**Object markers** (`src/objects.ts`). Interactive objects are records of their own, used in one room. Their
+fields are typed by a schema that isn't decoded, but they share a header `0c <name> 0d <symbol>` ($outlined,
+$invisible, $outlined_and_clickable), where the name is a string, a pool node whose first field is the name, or a
+record id resolved through category names. Records are stored in id order, so the solved room records give
+(id, offset) anchors to interpolate between. Each record group is matched to a run of consecutive same-name
+headers near its interpolated offset, picking the heaviest order-preserving set of matches (groups of three or
+more first, which then serve as extra anchors for single records). A tree is about three records (the tree, its
+felled state, its footprint) over the same tiles, so markers are merged by name and tile, and state-only names
+(Inactive, Felled) are dropped. Against the dev-map's hand-placed markers: on Cliffside Path and around the
+Barracks the trees and trunks land on the same tiles; overall 81 of 187 dev-map trees, 17 of 24 search spots and
+13 of 14 ground items match exactly. Gatherer and forager spots mostly aren't in the placement lists and are
+covered poorly.
 
 ## Not done yet
 
-- Object and item markers (trunks, quill and ink, gathering spots). They aren't placed like NPCs (no class-669
-  struct): the scene meshes sit in the room's bundle-2 tile lists, and item records point at those meshes.
-- Names of generic NPCs (foes, fishing spots): the name slot holds a reference to a text object instead of a string.
+- Gathering and foraging spots: most aren't in the rooms' placement lists, so they come out missing or (when
+  named through a category) in the wrong place.
+- Record fields: object records use schema-typed fields that aren't decoded, so names rest on header alignment.
+  Single-record matches are the least certain (a few odd names, such as a Crime Map in Bear Clearing); some
+  objects (dye tubs, chef stations) stay unnamed.
+- NPC placements in the room ids that don't resolve (about 500) are left out.
 - Mesh → texture and mesh/animation → rig links (same datatable records).

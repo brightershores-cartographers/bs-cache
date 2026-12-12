@@ -59,8 +59,18 @@ test('NPC markers land on their room tiles', { skip: !have && 'game files not fo
   const files = new GameFiles(dir);
   const { markers } = npcMarkers(new Datatable(files.datatable()), files);
   const at = (x: number, y: number) => markers.filter((m) => m.x === x && m.y === y);
-  // Ingrina Pelegrin stands in the Barracks; the training dummies (generic, unnamed) in a column of the Training Ground
+  // Ingrina Pelegrin stands in the Barracks; the training dummies (generic, named through their category) in a
+  // column of the Training Ground
   assert.ok(at(15, 4).some((m) => m.name === 'Ingrina Pelegrin' && m.room.name === 'Barracks'));
-  for (const y of [13, 14, 15]) assert.ok(at(2, y).some((m) => m.room.name === 'Training Ground'), `dummy at 2,${y}`);
+  for (const y of [13, 14, 15]) assert.ok(at(2, y).some((m) => m.name === 'Training Dummy' && m.room.name === 'Training Ground'), `dummy at 2,${y}`);
   assert.ok(at(3, 21).some((m) => m.name === 'Robyn Nockright'));
+});
+
+test('object markers: trunks in the Barracks, pine trees on Cliffside Path', { skip: !have && 'game files not found' }, async () => {
+  const { objectMarkers } = await import('../src/objects.ts');
+  const files = new GameFiles(dir);
+  const markers = objectMarkers(new Datatable(files.datatable()), files);
+  const named = (name: string, room: string) => markers.filter((m) => m.name === name && m.room.name === room).map((m) => `${m.x},${m.y}`).sort();
+  assert.deepEqual(named('Old Trunk', 'Barracks'), ['10,1', '10,3', '10,5', '14,-1', '16,-1', '16,4', '18,-1', '18,4', '20,-1']);
+  assert.deepEqual(named('Pine Tree', 'Cliffside Path'), ['192,95', '188,96', '195,87', '195,102', '200,97', '200,102'].sort());
 });

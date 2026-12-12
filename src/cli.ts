@@ -11,6 +11,7 @@ import { splitShaders } from './shaders.ts';
 import { findRooms, roomEnvironment, roomGrid, roomMapCells } from './rooms.ts';
 import { assignRegions, DEV_MAP_2024, markersToDevMap, toDevMap } from './export/devmap.ts';
 import { npcMarkers } from './markers.ts';
+import { objectMarkers } from './objects.ts';
 import { TAG } from './values.ts';
 import { roomMask, traceRings } from './outline.ts';
 import type { Room } from './rooms.ts';
@@ -38,9 +39,10 @@ commands:
   site                 static browser (web/index.html + data) in <out>/site; run \`images\` first
   devmap [--seed <dir>] [--rects]  rooms (floor outlines; --rects for interior rectangles) as dev-map Rooms/*.json files (one per region). --seed points at the dev-map's
                        src/components/Map/Rooms: rooms already listed there anchor each region, which keeps
-                       overlapping areas of other episodes (mines, interiors) out of it; NPC markers go to
-                       Markers/*.json the same way
-  markers              NPC placements (name, room, world tile, level), one per quest state (markers.json)
+                       overlapping areas of other episodes (mines, interiors) out of it; NPC and object markers
+                       go to Markers/*.json the same way
+  markers              NPC placements (name, room, world tile, level; one per quest state) and objects (trees,
+                       trunks, chests, banks, ground items, ...) placed in rooms (markers.json)
 
 --game defaults to ${DEFAULT_GAME_DIR}
 --out defaults to ./out`;
@@ -246,9 +248,11 @@ switch (cmd) {
 
   case 'markers': {
     const dt = new Datatable(files.datatable());
-    const { markers, unresolved } = npcMarkers(dt, files);
-    writeJson(path.join(out, 'markers.json'), markers.map(({ room, ...m }) => ({ ...m, room: room.name, roomX: room.x, roomY: room.y })));
-    console.log(`${markers.length} NPC placements (${markers.filter((m) => m.name).length} named); ${unresolved} more in rooms that weren't found`);
+    const rooms = findRooms(dt);
+    const { markers, unresolved } = npcMarkers(dt, files, rooms);
+    const objects = objectMarkers(dt, files, rooms);
+    writeJson(path.join(out, 'markers.json'), [...markers, ...objects].map(({ room, ...m }) => ({ ...m, room: room.name, roomX: room.x, roomY: room.y })));
+    console.log(`${markers.length} NPC placements (${markers.filter((m) => m.name).length} named; ${unresolved} more in rooms that weren't found), ${objects.length} objects`);
     break;
   }
 
@@ -268,7 +272,7 @@ switch (cmd) {
     const byRegion = toDevMap(rooms, DEV_MAP_2024, seeds, env, outlines);
     for (const [region, rooms] of Object.entries(byRegion)) writeJson(path.join(out, 'devmap', 'Rooms', `${region}.json`), rooms);
     const { markers } = npcMarkers(dt, files, rooms);
-    const byRegionMarkers = markersToDevMap(markers, assignRegions(rooms, DEV_MAP_2024, seeds, env), DEV_MAP_2024);
+    const byRegionMarkers = markersToDevMap([...markers, ...objectMarkers(dt, files, rooms)], assignRegions(rooms, DEV_MAP_2024, seeds, env), DEV_MAP_2024);
     for (const [region, ms] of Object.entries(byRegionMarkers)) writeJson(path.join(out, 'devmap', 'Markers', `${region}.json`), ms);
     break;
   }
