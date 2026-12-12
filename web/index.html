@@ -164,7 +164,7 @@ const init = {
 
   async textures() {
     const all = await fetch('data/images.json').then((r) => r.json());
-    const items = all.flatMap((e) => (e.files ?? []).map((f) => ({ f, index: e.index, img: e.images[+(f.match(/_(\d+)\.png$/)?.[1] ?? 0)] })));
+    const items = all.flatMap((e) => (e.files ?? []).map((f) => ({ f, index: e.index, img: e.images[+(f.match(/_(\d+)\.\w+$/)?.[1] ?? 0)] })));
     const fmts = [...new Set(items.map((i) => i.img.format))].sort();
     for (const f of fmts) $('#texfmt').append(new Option(f, f));
     const PER = 200; let page = 0, view = items;
@@ -174,7 +174,7 @@ const init = {
       $('#page').textContent = `${page + 1} / ${pages} (${view.length})`;
       for (const it of view.slice(page * PER, (page + 1) * PER)) {
         const t = document.createElement('div'); t.className = 'tile';
-        t.innerHTML = `<div class="img"><img loading="lazy" decoding="async" src="images/${it.f}" alt=""></div><small>${it.f.replace('.png', '')} · ${it.img.format} · ${it.img.width}×${it.img.height}</small>`;
+        t.innerHTML = `<div class="img"><img loading="lazy" decoding="async" src="images/${it.f}" alt=""></div><small>${it.f.replace(/\.\w+$/, '')} · ${it.img.format} · ${it.img.width}×${it.img.height}</small>`;
         t.onclick = () => { $('#big').src = `images/${it.f}`; $('#bigcap').textContent = `assetBundle3 entry ${it.index} · ${it.img.format} · ${it.img.width}×${it.img.height}`; $('#viewer').showModal(); };
         grid.append(t);
       }

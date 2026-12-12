@@ -54,13 +54,30 @@ export function subImageData(stored: Buffer, img: SubImage): Buffer {
   return isZstd(blob) ? zstd(blob) : blob;
 }
 
-/** Decode one sub-image to PNG, or null when its format is unknown. */
-export function subImagePng(stored: Buffer, img: SubImage): Buffer | null {
+/** Decode one sub-image to RGBA8, or null when its format is unknown. */
+export function subImageRgba(stored: Buffer, img: SubImage): Uint8Array | null {
   const fmt = IMAGE_FORMATS[img.format];
   if (!fmt) return null;
   const data = subImageData(stored, img);
   if (data.length < dataSize(fmt, img.width, img.height)) return null;
-  return encodePng(img.width, img.height, decodeGame(fmt, img.width, img.height, data));
+  return decodeGame(fmt, img.width, img.height, data);
+}
+
+/** Decode one sub-image to PNG, or null when its format is unknown. */
+export function subImagePng(stored: Buffer, img: SubImage): Buffer | null {
+  const rgba = subImageRgba(stored, img);
+  return rgba && encodePng(img.width, img.height, rgba);
+}
+
+/** WebP settings: quality 90 keeps the (already block-compressed) textures visually identical at ~1/4 of PNG. */
+export const WEBP = { quality: 90, alphaQuality: 100, effort: 4 };
+
+/** Decode one sub-image to WebP (via sharp), or null when its format is unknown. */
+export async function subImageWebp(stored: Buffer, img: SubImage): Promise<Buffer | null> {
+  const rgba = subImageRgba(stored, img);
+  if (!rgba) return null;
+  const { default: sharp } = await import('sharp');
+  return sharp(rgba, { raw: { width: img.width, height: img.height, channels: 4 } }).webp(WEBP).toBuffer();
 }
 
 export function* imageEntries(files: GameFiles): Generator<{ entry: ImageEntry | null; stored: Buffer; index: number }> {

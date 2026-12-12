@@ -6,7 +6,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { BUNDLE_NAMES, DEFAULT_GAME_DIR, GameFiles } from './bundles.ts';
 import { Datatable } from './datatable.ts';
-import { imageEntries, subImagePng, IMAGE_FORMATS } from './images.ts';
+import { imageEntries, subImagePng, subImageWebp, IMAGE_FORMATS } from './images.ts';
 import { splitShaders } from './shaders.ts';
 import { findRooms, roomEnvironment, roomGrid } from './rooms.ts';
 import { DEV_MAP_2024, toDevMap } from './export/devmap.ts';
@@ -17,7 +17,8 @@ const USAGE = `usage: bs-cache <command> [--game <dir>] [--out <dir>] [options]
 commands:
   info                 bundle sizes and entry counts
   dump <bundle>        write every entry of assetBundle<bundle>, decompressed, to <out>/b<bundle>/<i>.bin
-  images [--mips]      decode assetBundle3 to PNG (largest level only unless --mips); writes images.json
+  images [--mips] [--png]  decode assetBundle3 to WebP, or PNG with --png (largest level only unless --mips);
+                       writes images.json
   shaders              split assetBundle4/7 into DXBC blobs
   audio                write assetBundle8 entries with their header fields (audio.json)
   strings              glyph table, $symbols and every string in the datatable pool (strings.json)
@@ -36,6 +37,7 @@ const { values: opt, positionals } = parseArgs({
     game: { type: 'string', default: process.env.BS_GAME_DIR ?? DEFAULT_GAME_DIR },
     out: { type: 'string', default: 'out' },
     mips: { type: 'boolean', default: false },
+    png: { type: 'boolean', default: false },
     grids: { type: 'boolean', default: false },
     seed: { type: 'string' },
     help: { type: 'boolean', short: 'h', default: false },
@@ -95,13 +97,14 @@ switch (cmd) {
       const keep = opt.mips ? imgs : imgs.filter((_img, k) => isChainEnd(imgs, k));
       const files_: string[] = [];
       for (const img of keep) {
-        const png = subImagePng(stored, img);
-        if (!png) {
+        const ext = opt.png ? 'png' : 'webp';
+        const encoded = opt.png ? subImagePng(stored, img) : await subImageWebp(stored, img);
+        if (!encoded) {
           skipped++;
           continue;
         }
-        const name = entry.images.length === 1 ? `${index}.png` : `${index}_${img.k}.png`;
-        fs.writeFileSync(path.join(dir, name), png);
+        const name = entry.images.length === 1 ? `${index}.${ext}` : `${index}_${img.k}.${ext}`;
+        fs.writeFileSync(path.join(dir, name), encoded);
         files_.push(name);
         written++;
       }
@@ -112,7 +115,7 @@ switch (cmd) {
       });
     }
     writeJson(path.join(out, 'images.json'), manifest);
-    console.log(`${written} PNGs, ${skipped} skipped`);
+    console.log(`${written} images, ${skipped} skipped`);
     break;
   }
 

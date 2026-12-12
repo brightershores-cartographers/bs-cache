@@ -1,13 +1,13 @@
 # bs-cache
 
 Readers and dumpers for the Brighter Shores asset bundles (`assetBundle0`…`assetBundle8` in the game folder).
-TypeScript running directly on Node ≥ 24 (built-in zstd and type stripping). It has no runtime dependencies.
+TypeScript running directly on Node ≥ 24 (built-in zstd and type stripping). Its only runtime dependency is `sharp`, for WebP output.
 
 ```sh
 node src/cli.ts info                      # bundles, entry counts, datatable summary
 node src/cli.ts rooms --grids             # out/rooms.json: every room, world position, size, tile grid
 node src/cli.ts devmap --seed ../bs-dev-map/src/components/Map/Rooms   # dev-map Rooms/*.json
-node src/cli.ts images [--mips]           # out/images/*.png + out/images.json
+node src/cli.ts images [--mips] [--png]   # out/images/*.webp (quality 90) or *.png + out/images.json
 node src/cli.ts strings                   # glyph table, $symbols, every datatable string
 node src/cli.ts shaders                   # DXBC blobs
 node src/cli.ts audio                     # raw audio entries + header bytes
@@ -43,7 +43,7 @@ reference.
 | 0 | datatable: glyphs, audio table, `$symbols`, named-node hashes, constant pool, game records | header + pool + room records |
 | 1 | animations | raw |
 | 2 | metadata: typed-value entries (mesh bounds, room data, …) | 17,016 of 17,100 entries parse fully |
-| 3 | images | BC1/BC3/BC4/BC5/BC5-signed/RGBA → PNG |
+| 3 | images | BC1/BC3/BC4/BC5/BC5-signed/RGBA → WebP or PNG |
 | 4, 7 | pixel / vertex shaders | split into DXBC |
 | 5, 6 | meshes, rigs | raw |
 | 8 | audio | raw + header bytes |
