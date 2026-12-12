@@ -18,8 +18,8 @@
 //
 // Ground: a list of width * height * k datatable record ids (k = 2 so far; only the first layer is used) picks a
 // ground material slot per cell. There are five slot records in the whole game. The most common is the base
-// (grass outdoors, the walls of interiors), the second the walkable surface (paths, interior floors), the others
-// rarer (sand, ...). Which texture a slot shows depends on the room's environment, which isn't decoded.
+// (grass outdoors, the walls of interiors), the second the walkable surface (paths, interior floors), the third water, the others
+// rarer. Which texture a slot shows depends on the room's environment, which isn't decoded.
 
 import type { GameFiles } from './bundles.ts';
 import { Reader } from './reader.ts';
@@ -37,6 +37,8 @@ export interface Placement {
   y: number;
   /** height step */
   layer: number;
+  /** the struct's int field; its low two bits are the object's rotation in quarter turns */
+  flags: number;
 }
 
 interface RoomTree {
@@ -101,7 +103,7 @@ export function roomPlacements(files: GameFiles, room: Room): Placement[] {
   if (layers?.tag !== TAG.int) return [];
   const W = room.width, H = room.height, N = W * H * layers.v[0]!;
   // object ids of the 422 structs in the value at j (following references); returns the index after it
-  const collect = (j: number, acc: [number, number, number][], depth = 0): number => {
+  const collect = (j: number, acc: [number, number, number, number][], depth = 0): number => {
     const v = flat[j]!;
     if (v.tag === TAG.ref) {
       const e = entries[v.v[0]!];
@@ -112,7 +114,10 @@ export function roomPlacements(files: GameFiles, room: Room): Placement[] {
       const id = res(flat[j + 1]);
       // fourth field: a class-144 tile offset, or $none
       let k = j + 1;
-      for (let f = 0; f < 3; f++) k = end(flat, k);
+      for (let f = 0; f < 2; f++) k = end(flat, k);
+      const fl = res(flat[k]);
+      const flags = fl?.tag === TAG.int ? fl.v[0]! : 0;
+      k = end(flat, k);
       const off = res(flat[k]);
       let dx = 0, dy = 0;
       if (off?.tag === TAG.struct && off.v[0] === 144) {
@@ -120,7 +125,7 @@ export function roomPlacements(files: GameFiles, room: Room): Placement[] {
         const a = res(flat[fx + 1]), b = res(flat[fx + 2]);
         if (a?.tag === TAG.int && b?.tag === TAG.int) [dx, dy] = [a.v[0]!, b.v[0]!];
       }
-      if (id?.tag === TAG.dtRef) acc.push([id.v[0]!, dx, dy]);
+      if (id?.tag === TAG.dtRef) acc.push([id.v[0]!, dx, dy, flags]);
     }
     if (v.tag === TAG.list || v.tag === TAG.struct) {
       const e = end(flat, j);
@@ -135,10 +140,10 @@ export function roomPlacements(files: GameFiles, room: Room): Placement[] {
     const out: Placement[] = [];
     let k = s + 1;
     for (let i = 0; i < N; i++) {
-      const acc: [number, number, number][] = [];
+      const acc: [number, number, number, number][] = [];
       k = collect(k, acc);
       const c = i % (W * H);
-      for (const [id, dx, dy] of acc) out.push({ id, x: (c % W) + dx, y: Math.floor(c / W) + dy, layer: Math.floor(i / (W * H)) });
+      for (const [id, dx, dy, flags] of acc) out.push({ id, x: (c % W) + dx, y: Math.floor(c / W) + dy, layer: Math.floor(i / (W * H)), flags });
     }
     if (new Set(out.map((p) => p.id)).size > 3) return out;
   }

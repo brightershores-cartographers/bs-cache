@@ -6,7 +6,7 @@ import type { Datatable } from '../datatable.ts';
 import { npcMarkers, poolObjects, roomLinks, solveRoomIds } from '../markers.ts';
 import { objectMarkers } from '../objects.ts';
 import { level, roomMask, traceRings } from '../outline.ts';
-import { roomGround } from '../placements.ts';
+import { roomGround, roomPlacements, type Placement } from '../placements.ts';
 import { findRooms, roomEnvironment, roomGrid, roomMapCells, type Room } from '../rooms.ts';
 
 export interface SiteRoom {
@@ -36,6 +36,9 @@ export interface SiteRoom {
 /** [kind, name, world x, world y, room index]; kind 0 = named NPC, 1 = unnamed NPC, 2 = tree-like, 3 = other object */
 export type SiteMarker = [number, string, number, number, number];
 
+/** ground slot rank of water (sea, lakes, canals) */
+const WATER = 2;
+
 const TREE = /(Tree|Brambles|Bamboo|Bush|Hedge)$/;
 
 export function siteMap(dt: Datatable, files: GameFiles): { rooms: SiteRoom[]; markers: SiteMarker[] } {
@@ -44,14 +47,40 @@ export function siteMap(dt: Datatable, files: GameFiles): { rooms: SiteRoom[]; m
   const objects = poolObjects(dt);
   const ids = solveRoomIds(dt, files, found, objects);
 
-  const rooms: SiteRoom[] = found.map((r) => {
+  // ground slots, ranked by how often they're used
+  const grounds = found.map((r) => {
+    try {
+      return roomGround(files, r);
+    } catch {
+      return null;
+    }
+  });
+  const use = new Map<number, number>();
+  for (const g of grounds) for (const id of g ?? []) use.set(id, (use.get(id) ?? 0) + 1);
+  const rank = new Map([...use].sort((a, b) => b[1] - a[1]).map(([id], i) => [id, Math.min(i, 9)]));
+
+  const rails: ReturnType<typeof railCandidates>[] = [];
+  const rooms: SiteRoom[] = found.map((r, ri) => {
     const g = roomGrid(files, r);
     const out: SiteRoom = { name: r.name, x: r.x - 1, y: r.y - 1, w: r.width, h: r.height, env: roomEnvironment(files, r), data: r.data, exits: [] };
     if (g) {
       const cells = roomMapCells(dt, r);
-      const mask = roomMask(g.width, g.height, g.cells, cells);
-      const fences = cells ? fenceLines(cells, out.x, out.y) : [];
-      if (fences.length) out.fences = fences;
+      // water (the third ground slot) is part of the room wherever the map shows open area, as on the game map
+      const ground = grounds[ri]?.length === g.width * g.height ? grounds[ri]!.map((id) => rank.get(id)!) : null;
+      if (ground) out.ground = ground.join('');
+      const water = ground?.map((slot, i) => {
+        const x = i % g.width, y = (i - x) / g.width;
+        const c = cells?.get(`${x},${y}`);
+        return slot === WATER && x > 0 && y > 0 && x < g.width - 1 && y < g.height - 1 && (c === 9 || c === FENCE);
+      });
+      const mask = roomMask(g.width, g.height, g.cells, cells, water);
+      let placements: Placement[] = [];
+      try {
+        placements = roomPlacements(files, r);
+      } catch {
+        /* no placement list */
+      }
+      if (cells) rails[ri] = railCandidates(placements, cells);
       out.tiles = g.cells
         .map((c, i) => {
           const l = Math.min(level(c), 25);
@@ -77,19 +106,10 @@ export function siteMap(dt: Datatable, files: GameFiles): { rooms: SiteRoom[]; m
     return out;
   });
 
-  // ground slots, ranked by how often they're used
-  const grounds = found.map((r) => {
-    try {
-      return roomGround(files, r);
-    } catch {
-      return null;
-    }
-  });
-  const use = new Map<number, number>();
-  for (const g of grounds) for (const id of g ?? []) use.set(id, (use.get(id) ?? 0) + 1);
-  const rank = new Map([...use].sort((a, b) => b[1] - a[1]).map(([id], i) => [id, Math.min(i, 9)]));
-  grounds.forEach((g, i) => {
-    if (g) rooms[i]!.ground = g.map((id) => rank.get(id)!).join('');
+  const railSet = railIds(rails.filter(Boolean));
+  rails.forEach((c, i) => {
+    const f = c && fenceLines(c.edges, railSet, rooms[i]!.x, rooms[i]!.y);
+    if (f?.length) rooms[i]!.fences = f;
   });
 
   const markers: SiteMarker[] = [];
@@ -103,39 +123,83 @@ export function siteMap(dt: Datatable, files: GameFiles): { rooms: SiteRoom[]; m
   return { rooms, markers };
 }
 
-/** map block code of the tiles on both sides of a fence (rooms.ts → roomMapCells) */
+/** map block code of tiles that carry a fence (rooms.ts → roomMapCells) */
 const FENCE = 0xc;
+/** edge an object faces, by rotation (placement flags & 3): east, south, west, north */
+const FACING = [[1, 0], [0, 1], [-1, 0], [0, -1]] as const;
+/** facing of a placed object in quarter turns: its rotation, turned round when it is mirrored (flags bit 2) */
+const facing = (p: Placement) => ((p.flags & 3) + ((p.flags >> 2) & 1) * 2) % 4;
+
+export interface RailEdge {
+  id: number;
+  /** horizontal edge (y fixed) or vertical edge (x fixed), in grid coordinates */
+  horizontal: boolean;
+  line: number;
+  at: number;
+}
 
 /**
- * Fences from a room's map block. A fence runs along tile edges and the tiles on both sides of it carry the fence
- * code, so a fence shows up as a band two tiles wide. Its line goes through the tile corners that have fence tiles
- * on all four sides; that line stops one tile short of each end of the band, so free ends are extended by one.
- * Returns maximal straight segments in world tiles (grid cell + origin).
+ * Rail candidates in one room. The map block only marks which tiles carry a fence: on a pier that is the pier
+ * itself, with rails along both outer edges; in a yard it is a band two tiles wide with the fence in its middle.
+ * The rail pieces say which edge: a rail stands on its tile facing the edge it runs along (rotation 0 east,
+ * 1 south, 2 west, 3 north; a mirrored piece faces the other way). An object on a fence tile is a candidate when the same object, turned the same way,
+ * continues along that edge on a neighbouring tile and the tile across the edge doesn't hold it (that would be a
+ * surface tiled with it, like pier planks). `onFence` counts every placement on a fence tile per object, so
+ * railIds can tell rails from things that only sometimes line up.
  */
-export function fenceLines(cells: Map<string, number>, ox: number, oy: number): [number, number, number, number][] {
+export function railCandidates(placements: Placement[], cells: Map<string, number>): { edges: RailEdge[]; onFence: Map<number, number> } {
   const fence = (x: number, y: number) => cells.get(`${x},${y}`) === FENCE;
-  const on = new Set<string>();
-  for (const [k, v] of cells) {
-    if (v !== FENCE) continue;
-    const [x, y] = k.split(',').map(Number) as [number, number];
-    // corner at the bottom-right of this tile
-    if (fence(x + 1, y) && fence(x, y + 1) && fence(x + 1, y + 1)) on.add(`${x + 1},${y + 1}`);
+  const at = new Map<string, Placement[]>();
+  const onFence = new Map<number, number>();
+  for (const p of placements) {
+    if (!fence(p.x, p.y)) continue;
+    const k = `${p.x},${p.y}`;
+    (at.get(k) ?? at.set(k, []).get(k)!).push(p);
+    onFence.set(p.id, (onFence.get(p.id) ?? 0) + 1);
   }
-  const has = (x: number, y: number) => on.has(`${x},${y}`);
+  const has = (x: number, y: number, id: number, rot?: number) =>
+    at.get(`${x},${y}`)?.some((q) => q.id === id && (rot === undefined || facing(q) === rot)) ?? false;
+  const edges: RailEdge[] = [];
+  for (const list of at.values())
+    for (const p of list) {
+      const rot = facing(p), [dx, dy] = FACING[rot]!;
+      if (has(p.x + dx, p.y + dy, p.id)) continue;
+      const [ax, ay] = [dy ? 1 : 0, dx ? 1 : 0];
+      if (!has(p.x + ax, p.y + ay, p.id, rot) && !has(p.x - ax, p.y - ay, p.id, rot)) continue;
+      if (dx) edges.push({ id: p.id, horizontal: false, line: p.x + (dx > 0 ? 1 : 0), at: p.y });
+      else edges.push({ id: p.id, horizontal: true, line: p.y + (dy > 0 ? 1 : 0), at: p.x });
+    }
+  return { edges, onFence };
+}
+
+/** Objects that are rails: nearly all of their placements on fence tiles line up as rail candidates. */
+export function railIds(rooms: { edges: RailEdge[]; onFence: Map<number, number> }[], minShare = 0.75, minCount = 4): Set<number> {
+  const pass = new Map<number, number>(), total = new Map<number, number>();
+  for (const r of rooms) {
+    for (const e of r.edges) pass.set(e.id, (pass.get(e.id) ?? 0) + 1);
+    for (const [id, n] of r.onFence) total.set(id, (total.get(id) ?? 0) + n);
+  }
+  return new Set([...pass].filter(([id, n]) => n >= minCount && n / total.get(id)! >= minShare).map(([id]) => id));
+}
+
+/** Rail edges of the given objects merged into maximal straight segments [x0, y0, x1, y1], in world tiles. */
+export function fenceLines(edges: RailEdge[], rails: Set<number>, ox: number, oy: number): [number, number, number, number][] {
+  const lines = new Map<string, Set<number>>();
+  for (const e of edges) {
+    if (!rails.has(e.id)) continue;
+    const k = `${e.horizontal ? 'h' : 'v'}${e.line}`;
+    (lines.get(k) ?? lines.set(k, new Set()).get(k)!).add(e.at);
+  }
   const out: [number, number, number, number][] = [];
-  for (const k of on) {
-    const [x, y] = k.split(',').map(Number) as [number, number];
-    for (const [dx, dy] of [[1, 0], [0, 1]] as const) {
-      // start of a run in this direction
-      if (has(x - dx, y - dy) || !has(x + dx, y + dy)) continue;
-      let n = 1;
-      while (has(x + dx * (n + 1), y + dy * (n + 1))) n++;
-      let [ax, ay, bx, by] = [x, y, x + dx * n, y + dy * n];
-      // free ends: no other run continues from them
-      const free = (px: number, py: number) => !has(px + dy, py + dx) && !has(px - dy, py - dx);
-      if (free(ax, ay)) (ax -= dx), (ay -= dy);
-      if (free(bx, by)) (bx += dx), (by += dy);
-      out.push([ax + ox, ay + oy, bx + ox, by + oy]);
+  for (const [k, set] of lines) {
+    const line = Number(k.slice(1));
+    const xs = [...set].sort((a, b) => a - b);
+    for (let i = 0; i < xs.length; ) {
+      let j = i;
+      while (j + 1 < xs.length && xs[j + 1] === xs[j]! + 1) j++;
+      const [a, b] = [xs[i]!, xs[j]! + 1];
+      out.push(k[0] === 'h' ? [a + ox, line + oy, b + ox, line + oy] : [line + ox, a + oy, line + ox, b + oy]);
+      i = j + 1;
     }
   }
   return out;

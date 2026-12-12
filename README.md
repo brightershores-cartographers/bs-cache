@@ -94,8 +94,11 @@ layout was chosen by how smooth the decoded sample textures came out, and checke
   below the top one as the base instead of 1.
 - the room's map drawing in its datatable record: after the grid size, `0x9105`, a struct, a list of 2x2 block
   positions and one int per block with a byte per tile (9 = open, 1/8 = wall, b = solid fixture, c = fence).
-  Whatever the walls enclose is added to the floor. A fence lies on tile edges and the tiles on both sides of it
-  are marked c, so it shows as a band two tiles wide; the site draws the line through the band's middle.
+  Whatever the walls enclose is added to the floor, and so is raised ground the map shows as open (a quay above
+  a beach) where it touches the floor. Water cells (ground slot 2) that connect to the floor belong to the room
+  too: a bay with a pier is mostly water. Fence tiles (c) only say a fence is there, not on which edge: a pier is
+  marked whole with rails along both sides, a yard fence as the two tiles on either side of it. The edge comes
+  from the rail pieces on those tiles (see the placement flags below).
 
 **Meshes** (assetBundle5, little-endian unlike everything else). A vertex buffer then u16 indices; counts aren't
 stored and are recovered from the data. Stride 28 (static) or 36 (skinned): position f32×3, normal 3×10-bit,
@@ -138,9 +141,11 @@ how foes, gathering spots and items get names.
 (composites with their fields), and references inside the entry index those trees. The room body starts with
 width, height and layer count (height steps). A list of width × height × 2 record ids gives each cell a ground
 slot; only five slot records exist, ranked by use: two main materials (outdoors dirt paths and grass, indoors walls
-and floor) and three rarer ones. Further on, a list of width × height × layers slots holds what
+and floor), water, and two rarer ones. Further on, a list of width × height × layers slots holds what
 stands on each tile as class-422 structs `{422 <record id> <variant> <flags> <offset> <list> <int>}`; the class-144
-offset moves the object by whole tiles. Lists of the same size with only a few distinct ids are terrain.
+offset moves the object by whole tiles. The low two bits of the flags are the rotation in quarter turns, bit 2
+mirrors the object; a rail faces the tile edge it runs along (0 east, 1 south, 2 west, 3 north; mirrored pieces
+the opposite way). Lists of the same size with only a few distinct ids are terrain.
 
 **Object markers** (`src/objects.ts`). Interactive objects are records of their own, used in one room. Their
 fields are typed by a schema that isn't decoded, but they share a header `0c <name> 0d <symbol>` ($outlined,

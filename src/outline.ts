@@ -84,14 +84,35 @@ export function floorMask(w: number, h: number, cells: (number | null)[]): boole
 /**
  * floorMask refined with the room's map drawing (rooms.ts → roomMapCells): everything the map's walls enclose.
  * The outside is flooded from beyond the grid through open map cells (code 9) that floorMask does not count
- * as floor, so door gaps in the wall ring don't let it in.
+ * as floor, so door gaps in the wall ring don't let it in. `extra` cells (water, see export/site.ts) count as
+ * floor too where they connect to it; water beyond the room's shore stays out.
  */
-export function roomMask(w: number, h: number, cells: (number | null)[], map: Map<string, number> | null): boolean[] {
+export function roomMask(w: number, h: number, cells: (number | null)[], map: Map<string, number> | null, extra?: boolean[]): boolean[] {
   const base = floorMask(w, h, cells);
+  if (extra) {
+    const stack = base.flatMap((f, i) => (f ? [i] : []));
+    while (stack.length) {
+      const i = stack.pop()!;
+      for (const j of neighbours(i, w, h)) if (extra[j] && !base[j]) (base[j] = true), stack.push(j);
+    }
+  }
   if (!map) return base;
   const code = (x: number, y: number) => map.get(`${x},${y}`);
   const open = (c: number | undefined) => c === undefined || c === 9 || c === 0;
   const inGrid = (x: number, y: number) => x >= 0 && y >= 0 && x < w && y < h;
+  // raised ground the map shows as open area (a quay above the beach, a terrace) joins the floor it touches;
+  // walls are wall codes on the map, and roofs of buildings inside the grid sit higher than 6
+  {
+    const stack = base.flatMap((f, i) => (f ? [i] : []));
+    while (stack.length) {
+      const i = stack.pop()!;
+      for (const j of neighbours(i, w, h)) {
+        if (base[j] || onEdge(j, w, h)) continue;
+        const l = level(cells[j] ?? null), c = code(j % w, Math.floor(j / w));
+        if (l >= 1 && l <= 6 && (c === 9 || c === 0xc)) (base[j] = true), stack.push(j);
+      }
+    }
+  }
   const passable = (x: number, y: number) => !(inGrid(x, y) && base[y * w + x]) && open(code(x, y));
   const W = w + 2; // grid plus a ring, offset by one
   const outside = new Uint8Array(W * (h + 2));
