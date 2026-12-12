@@ -20,7 +20,8 @@ export interface SiteRoom {
   data: number;
   /**
    * One character per grid cell, row-major: '.' nothing, 'a' + level for floor cells, 'A' + level for raised
-   * cells outside the floor (walls, cliffs). Absent when the grid doesn't decode.
+   * cells outside the floor (walls, cliffs), '~' for the grid's outer ring next to the floor (drawn as part of the
+   * room, under its walls). Absent when the grid doesn't decode.
    */
   tiles?: string;
   /** ground slot per cell, '0' = base, '1' = walkable surface, '2'.. rarer (slots ranked by use over all rooms) */
@@ -63,6 +64,12 @@ export function siteMap(dt: Datatable, files: GameFiles): { rooms: SiteRoom[]; m
   const rooms: SiteRoom[] = found.map((r, ri) => {
     const g = roomGrid(files, r);
     const out: SiteRoom = { name: r.name, x: r.x - 1, y: r.y - 1, w: r.width, h: r.height, env: roomEnvironment(files, r), data: r.data, exits: [] };
+    let links: ReturnType<typeof roomLinks> = [];
+    try {
+      links = roomLinks(dt, files, r, objects);
+    } catch {
+      /* rooms whose bundle-2 entry doesn't parse have no exits */
+    }
     if (g) {
       const cells = roomMapCells(dt, r);
       // water (the third ground slot) is part of the room wherever the map shows open area, as on the game map
@@ -81,19 +88,33 @@ export function siteMap(dt: Datatable, files: GameFiles): { rooms: SiteRoom[]; m
         /* no placement list */
       }
       if (cells) rails[ri] = railCandidates(placements, cells);
+      // exit tiles are the way through to the next room: floor even where the doorway is raised
+      for (const l of links) if (l.exit[0] >= 0 && l.exit[1] >= 0 && l.exit[0] < g.width && l.exit[1] < g.height) mask[l.exit[1] * g.width + l.exit[0]] = true;
+      // the grid's outer ring (where the walls stand) belongs to the room next to its floor, as on the game map,
+      // so neighbouring rooms meet edge to edge. Where another room's grid covers the ring (grids that share their
+      // outer row) it is left to neither, as before, so the rooms don't paint over each other.
+      const shared = (x: number, y: number) =>
+        found.some((o) => o !== r && x >= o.x - 1 && y >= o.y - 1 && x < o.x - 1 + o.width && y < o.y - 1 + o.height);
+      const W = g.width, H = g.height;
+      const border = mask.map((m, i) => {
+        if (m) return false;
+        const x = i % W, y = (i - x) / W;
+        if (x > 0 && y > 0 && x < W - 1 && y < H - 1) return false;
+        if (shared(out.x + x, out.y + y)) return false;
+        for (let dy = -1; dy <= 1; dy++)
+          for (let dx = -1; dx <= 1; dx++) {
+            const nx = x + dx, ny = y + dy;
+            if (nx > 0 && ny > 0 && nx < W - 1 && ny < H - 1 && mask[ny * W + nx]) return true;
+          }
+        return false;
+      });
       out.tiles = g.cells
         .map((c, i) => {
           const l = Math.min(level(c), 25);
-          return mask[i] ? String.fromCharCode(97 + l) : l > 0 ? String.fromCharCode(65 + l) : '.';
+          return mask[i] ? String.fromCharCode(97 + l) : border[i] ? '~' : l > 0 ? String.fromCharCode(65 + l) : '.';
         })
         .join('');
-      out.rings = traceRings(mask, g.width, g.height).map((ring) => ring.map(([x, y]) => [x + out.x, y + out.y] as [number, number]));
-    }
-    let links: ReturnType<typeof roomLinks> = [];
-    try {
-      links = roomLinks(dt, files, r, objects);
-    } catch {
-      /* rooms whose bundle-2 entry doesn't parse have no exits */
+      out.rings = traceRings(mask.map((m, i) => m || border[i]!), g.width, g.height).map((ring) => ring.map(([x, y]) => [x + out.x, y + out.y] as [number, number]));
     }
     const seen = new Set<string>();
     for (const l of links) {

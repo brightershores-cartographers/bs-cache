@@ -18,7 +18,9 @@ node src/cli.ts site                      # out/site: static browser (map, textu
 
 The site's map is styled after the in-game world map: each room's floor outline on a tile grid, ground coloured by
 the room's ground slots (paths and grass, street cobbles, interior floors), stone frames around buildings, and a
-name plaque listing the room's objects and NPCs, fences drawn as rails. It also has doors between rooms (click one to go
+name plaque listing the room's objects and NPCs, fences drawn as rails. Rooms include the grid's outer ring
+(where the walls stand), so neighbours meet edge to edge; where two connected rooms touch, the frame opens into a
+thin seam with a jigsaw tab on each tile, as on the game map. It also has doors between rooms (click one to go
 through), NPC / object / tree markers drawn with the game's own icons (picked by kind and name), search over rooms
 and marker names, a minimap, and shareable views in the URL
 (`#rooms/<x>/<y>/<zoom>/<room>`). Slot colours are picked per kind of area, since the ground textures aren't
