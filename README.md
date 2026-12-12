@@ -12,7 +12,10 @@ node src/cli.ts strings                   # glyph table, $symbols, every datatab
 node src/cli.ts shaders                   # DXBC blobs
 node src/cli.ts audio                     # raw audio entries + header bytes
 node src/cli.ts dump <0-8>                # raw decompressed entries of one bundle
+node src/cli.ts site                      # out/site: static browser (rooms map, textures, strings); run images first
 ```
+
+The `gh-pages` branch holds the built site: https://brightershores-cartographers.github.io/bs-cache/
 
 `--game <dir>` (or `BS_GAME_DIR`) points at the install. It defaults to the Steam folder on Windows. `--out` defaults to `./out`.
 

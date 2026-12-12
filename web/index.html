@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Brighter Shores cache</title>
+<style>
+  :root { color-scheme: dark; --bg: #14171c; --panel: #1d2128; --line: #2c323c; --text: #d8dde5; --dim: #8b94a3; --accent: #e0b45a; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.4 system-ui, sans-serif; background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; }
+  header { display: flex; gap: 16px; align-items: center; padding: 8px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  header h1 { font-size: 16px; margin: 0 8px 0 0; }
+  nav button { background: none; border: 0; color: var(--dim); font: inherit; padding: 6px 10px; cursor: pointer; border-radius: 6px; }
+  nav button[aria-selected="true"] { color: var(--text); background: var(--line); }
+  header .meta { margin-left: auto; color: var(--dim); font-size: 12px; }
+  main { flex: 1; min-height: 0; position: relative; }
+  section { position: absolute; inset: 0; display: none; }
+  section.active { display: flex; }
+  input, select { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font: inherit; }
+  .toolbar { display: flex; gap: 8px; align-items: center; padding: 8px 16px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  .col { flex-direction: column; }
+  /* map */
+  #map { flex: 1; display: block; cursor: grab; touch-action: none; }
+  #map.drag { cursor: grabbing; }
+  #mapside { width: 280px; border-left: 1px solid var(--line); overflow: auto; background: var(--panel); }
+  #mapside li { padding: 4px 12px; cursor: pointer; list-style: none; }
+  #mapside li:hover, #mapside li.sel { background: var(--line); }
+  #mapside ul { margin: 0; padding: 4px 0; }
+  #roominfo { padding: 12px; border-bottom: 1px solid var(--line); font-size: 13px; white-space: pre-wrap; }
+  /* textures */
+  #grid { flex: 1; overflow: auto; padding: 12px 16px; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; align-content: start; }
+  .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px; display: flex; flex-direction: column; gap: 4px; cursor: zoom-in; }
+  .tile .img { aspect-ratio: 1; background: repeating-conic-gradient(#2a2f37 0 25%, #22262d 0 50%) 0 0/16px 16px; border-radius: 4px; display: grid; place-items: center; overflow: hidden; }
+  .tile img { max-width: 100%; max-height: 100%; image-rendering: auto; }
+  .tile small { color: var(--dim); font-size: 11px; }
+  .pager { display: flex; gap: 6px; align-items: center; }
+  dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 10px; max-width: 92vw; max-height: 92vh; padding: 12px; }
+  dialog::backdrop { background: #000a; }
+  dialog img { max-width: 88vw; max-height: 80vh; display: block; background: repeating-conic-gradient(#2a2f37 0 25%, #22262d 0 50%) 0 0/16px 16px; }
+  /* strings */
+  #strlist { flex: 1; overflow: auto; margin: 0; padding: 8px 16px; list-style: none; }
+  #strlist li { padding: 4px 0; border-bottom: 1px solid var(--line); white-space: pre-wrap; }
+  #strlist li small { color: var(--dim); margin-right: 8px; }
+  .note { color: var(--dim); font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Brighter Shores cache</h1>
+  <nav role="tablist">
+    <button role="tab" data-tab="rooms" aria-selected="true">Rooms</button>
+    <button role="tab" data-tab="textures">Textures</button>
+    <button role="tab" data-tab="strings">Strings</button>
+  </nav>
+  <span class="meta" id="meta"></span>
+</header>
+<main>
+  <section id="rooms" class="active">
+    <canvas id="map"></canvas>
+    <aside id="mapside">
+      <div id="roominfo">Drag to pan, scroll to zoom. Click a room for details.</div>
+      <div class="toolbar"><input id="roomq" type="search" placeholder="Find a room" style="width:100%"></div>
+      <ul id="roomlist"></ul>
+    </aside>
+  </section>
+  <section id="textures" class="col">
+    <div class="toolbar">
+      <input id="texq" type="search" placeholder="Entry index">
+      <select id="texfmt"><option value="">all formats</option></select>
+      <span class="pager"><button id="prev">‹</button><span id="page"></span><button id="next">›</button></span>
+      <span class="note">Largest level of each mip chain. Two-channel formats show their channels as red/green.</span>
+    </div>
+    <div id="grid"></div>
+  </section>
+  <section id="strings" class="col">
+    <div class="toolbar"><input id="strq" type="search" placeholder="Search game text" style="flex:1"><span class="note" id="strcount"></span></div>
+    <ul id="strlist"></ul>
+  </section>
+</main>
+<dialog id="viewer"><form method="dialog"><img id="big" alt=""><p id="bigcap" class="note"></p><button>Close</button></form></dialog>
+<script type="module">
+const $ = (s) => document.querySelector(s);
+const meta = await fetch('data/meta.json').then((r) => r.json());
+$('#meta').textContent = `build of ${meta.built} · ${meta.rooms} rooms · ${meta.images} textures · ${meta.strings} strings`;
+
+// tabs (hash routing)
+const tabs = [...document.querySelectorAll('[role=tab]')];
+const loaded = {};
+function show(name) {
+  if (!tabs.some((t) => t.dataset.tab === name)) name = 'rooms';
+  for (const t of tabs) t.setAttribute('aria-selected', String(t.dataset.tab === name));
+  for (const s of document.querySelectorAll('section')) s.classList.toggle('active', s.id === name);
+  if (!loaded[name]) loaded[name] = init[name]();
+}
+tabs.forEach((t) => t.addEventListener('click', () => (location.hash = t.dataset.tab)));
+addEventListener('hashchange', () => show(location.hash.slice(1)));
+
+const init = {
+  async rooms() {
+    const rooms = await fetch('data/rooms.json').then((r) => r.json());
+    const canvas = $('#map'), ctx = canvas.getContext('2d');
+    const envs = [...new Set(rooms.map((r) => r.environment))];
+    const hue = (e) => (envs.indexOf(e) * 137) % 360;
+    let scale = 4, ox = 0, oy = 0, sel = null;
+    const xs = rooms.map((r) => r.x), ys = rooms.map((r) => r.y);
+    function fit() {
+      const r = canvas.getBoundingClientRect();
+      canvas.width = r.width * devicePixelRatio; canvas.height = r.height * devicePixelRatio;
+    }
+    function center(x, y, s) { const r = canvas.getBoundingClientRect(); scale = s ?? scale; ox = r.width / 2 - x * scale; oy = r.height / 2 - y * scale; }
+    // tile shade by code: low byte 0xf0 = nothing, 0xf1 = floor, other codes darker
+    const shade = (c) => c == null ? 0 : (c & 0xff) === 0xf0 ? 0 : (c & 0xff) === 0xf1 ? 0.55 : 0.32;
+    function draw() {
+      const W = canvas.width, H = canvas.height, d = devicePixelRatio;
+      ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = '#0e1013'; ctx.fillRect(0, 0, W, H);
+      ctx.setTransform(scale * d, 0, 0, scale * d, ox * d, oy * d);
+      for (const r of rooms) {
+        const gx = r.x - 1, gy = r.y - 1, h = hue(r.environment);
+        if (r.grid && scale >= 2) {
+          for (let row = 0; row < r.height; row++) for (let c = 0; c < r.width; c++) {
+            const a = shade(r.grid[row * r.width + c]); if (!a) continue;
+            ctx.fillStyle = `hsla(${h},45%,55%,${a})`; ctx.fillRect(gx + c, gy + row, 1.02, 1.02);
+          }
+        } else { ctx.fillStyle = `hsla(${h},45%,55%,.35)`; ctx.fillRect(r.x, r.y, r.width - 2, r.height - 2); }
+        ctx.lineWidth = (r === sel ? 3 : 1) / scale; ctx.strokeStyle = r === sel ? '#e0b45a' : `hsla(${h},50%,70%,.8)`;
+        ctx.strokeRect(r.x, r.y, r.width - 2, r.height - 2);
+      }
+      if (scale >= 3) {
+        ctx.setTransform(d, 0, 0, d, 0, 0); ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.font = '11px system-ui';
+        ctx.shadowColor = '#000'; ctx.shadowBlur = 3;
+        for (const r of rooms) {
+          const cx = ox + (r.x + (r.width - 2) / 2) * scale, cy = oy + (r.y + (r.height - 2) / 2) * scale;
+          if ((r.width - 2) * scale < 40) continue;
+          r.name.split(' ').reduce((lines, w) => { const l = lines.at(-1); if (l && (l + ' ' + w).length < 14) lines[lines.length - 1] = l + ' ' + w; else lines.push(w); return lines; }, [])
+            .forEach((l, i, a) => ctx.fillText(l, cx, cy + (i - (a.length - 1) / 2) * 12 + 4));
+        }
+        ctx.shadowBlur = 0;
+      }
+    }
+    function select(r, recenter) {
+      sel = r;
+      $('#roominfo').textContent = `${r.name}\nworld tile ${r.x}, ${r.y} · interior ${r.width - 2}×${r.height - 2}\nassetBundle2 entry ${r.data} · environment ${r.environment ?? '–'}`;
+      for (const li of $('#roomlist').children) li.classList.toggle('sel', li.room === r);
+      if (recenter) center(r.x + r.width / 2, r.y + r.height / 2, Math.max(scale, 12));
+      draw();
+    }
+    const list = $('#roomlist');
+    for (const r of [...rooms].sort((a, b) => a.name.localeCompare(b.name))) { const li = document.createElement('li'); li.textContent = r.name; li.room = r; li.onclick = () => select(r, true); list.append(li); }
+    $('#roomq').oninput = (e) => { const q = e.target.value.toLowerCase(); for (const li of list.children) li.hidden = !li.textContent.toLowerCase().includes(q); };
+    let drag = null;
+    canvas.onpointerdown = (e) => { drag = { x: e.clientX, y: e.clientY, ox, oy, moved: false }; canvas.setPointerCapture(e.pointerId); canvas.classList.add('drag'); };
+    canvas.onpointermove = (e) => { if (!drag) return; const dx = e.clientX - drag.x, dy = e.clientY - drag.y; if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true; ox = drag.ox + dx; oy = drag.oy + dy; draw(); };
+    canvas.onpointerup = (e) => {
+      canvas.classList.remove('drag');
+      if (drag && !drag.moved) { const b = canvas.getBoundingClientRect(); const wx = (e.clientX - b.left - ox) / scale, wy = (e.clientY - b.top - oy) / scale;
+        const hit = rooms.filter((r) => wx >= r.x && wy >= r.y && wx < r.x + r.width - 2 && wy < r.y + r.height - 2).sort((a, b) => a.width * a.height - b.width * b.height)[0];
+        if (hit) select(hit, false); }
+      drag = null;
+    };
+    canvas.onwheel = (e) => { e.preventDefault(); const b = canvas.getBoundingClientRect(); const mx = e.clientX - b.left, my = e.clientY - b.top; const k = Math.exp(-e.deltaY * 0.0015); const ns = Math.min(64, Math.max(0.5, scale * k)); ox = mx - (mx - ox) * ns / scale; oy = my - (my - oy) * ns / scale; scale = ns; draw(); };
+    new ResizeObserver(() => { fit(); draw(); }).observe(canvas);
+    fit(); center((Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2, 2); draw();
+  },
+
+  async textures() {
+    const all = await fetch('data/images.json').then((r) => r.json());
+    const items = all.flatMap((e) => (e.files ?? []).map((f) => ({ f, index: e.index, img: e.images[+(f.match(/_(\d+)\.png$/)?.[1] ?? 0)] })));
+    const fmts = [...new Set(items.map((i) => i.img.format))].sort();
+    for (const f of fmts) $('#texfmt').append(new Option(f, f));
+    const PER = 200; let page = 0, view = items;
+    function render() {
+      const grid = $('#grid'); grid.replaceChildren();
+      const pages = Math.max(1, Math.ceil(view.length / PER)); page = Math.min(page, pages - 1);
+      $('#page').textContent = `${page + 1} / ${pages} (${view.length})`;
+      for (const it of view.slice(page * PER, (page + 1) * PER)) {
+        const t = document.createElement('div'); t.className = 'tile';
+        t.innerHTML = `<div class="img"><img loading="lazy" decoding="async" src="images/${it.f}" alt=""></div><small>${it.f.replace('.png', '')} · ${it.img.format} · ${it.img.width}×${it.img.height}</small>`;
+        t.onclick = () => { $('#big').src = `images/${it.f}`; $('#bigcap').textContent = `assetBundle3 entry ${it.index} · ${it.img.format} · ${it.img.width}×${it.img.height}`; $('#viewer').showModal(); };
+        grid.append(t);
+      }
+      grid.scrollTop = 0;
+    }
+    function filter() { const q = $('#texq').value.trim(), f = $('#texfmt').value; view = items.filter((i) => (!f || i.img.format === f) && (!q || String(i.index).startsWith(q))); page = 0; render(); }
+    $('#texq').oninput = filter; $('#texfmt').onchange = filter;
+    $('#prev').onclick = () => { page = Math.max(0, page - 1); render(); };
+    $('#next').onclick = () => { page++; render(); };
+    render();
+  },
+
+  async strings() {
+    const { strings } = await fetch('data/strings.json').then((r) => r.json());
+    const list = $('#strlist');
+    function render(q) {
+      const lq = q.toLowerCase();
+      const hits = []; for (let i = 0; i < strings.length && hits.length < 500; i++) if (!lq || strings[i].toLowerCase().includes(lq)) hits.push(i);
+      list.replaceChildren(...hits.map((i) => { const li = document.createElement('li'); const s = document.createElement('small'); s.textContent = '#' + i; li.append(s, strings[i]); return li; }));
+      $('#strcount').textContent = `${hits.length >= 500 ? '500+' : hits.length} of ${strings.length}`;
+    }
+    $('#strq').oninput = (e) => render(e.target.value);
+    render('');
+  },
+};
+show(location.hash.slice(1) || 'rooms');
+</script>
+</body>
+</html>

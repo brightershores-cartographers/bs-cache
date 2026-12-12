@@ -22,6 +22,7 @@ commands:
   audio                write assetBundle8 entries with their header fields (audio.json)
   strings              glyph table, $symbols and every string in the datatable pool (strings.json)
   rooms [--grids]      rooms with world position and size (rooms.json); --grids adds tile codes
+  site                 static browser (web/index.html + data) in <out>/site; run \`images\` first
   devmap [--seed <dir>] rooms as dev-map Rooms/*.json files (one per region). --seed points at the dev-map's
                        src/components/Map/Rooms: rooms already listed there anchor each region, which keeps
                        overlapping areas of other episodes (mines, interiors) out of it
@@ -179,6 +180,32 @@ switch (cmd) {
     const env = new Map(rooms.map((r) => [r, roomEnvironment(files, r)]));
     const byRegion = toDevMap(rooms, DEV_MAP_2024, seeds, env);
     for (const [region, rooms] of Object.entries(byRegion)) writeJson(path.join(out, 'devmap', 'Rooms', `${region}.json`), rooms);
+    break;
+  }
+
+  case 'site': {
+    const site = path.join(out, 'site');
+    const imagesJson = path.join(out, 'images.json');
+    if (!fs.existsSync(imagesJson)) throw new Error(`run "images" first (${imagesJson} not found)`);
+    mkdir(path.join(site, 'data'));
+    const dt = new Datatable(files.datatable());
+    const rooms = findRooms(dt).map((r) => ({ ...r, environment: roomEnvironment(files, r), grid: roomGrid(files, r)?.cells }));
+    const strings = dt.pool.values.filter((v) => v.tag === TAG.string).map((v) => dt.text(v.v));
+    const images = JSON.parse(fs.readFileSync(imagesJson, 'utf8')) as { files?: string[] }[];
+    const withFiles = images.filter((e) => e.files?.length);
+    fs.writeFileSync(path.join(site, 'data', 'rooms.json'), JSON.stringify(rooms));
+    fs.writeFileSync(path.join(site, 'data', 'strings.json'), JSON.stringify({ strings }));
+    fs.writeFileSync(path.join(site, 'data', 'images.json'), JSON.stringify(withFiles));
+    fs.writeFileSync(path.join(site, 'data', 'meta.json'), JSON.stringify({
+      built: fs.statSync(path.join(opt.game!, 'assetBundle0')).mtime.toISOString().slice(0, 10),
+      rooms: rooms.length,
+      images: withFiles.reduce((n, e) => n + e.files!.length, 0),
+      strings: strings.length,
+    }));
+    fs.cpSync(new URL('../web/index.html', import.meta.url), path.join(site, 'index.html'));
+    fs.writeFileSync(path.join(site, '.nojekyll'), '');
+    fs.cpSync(path.join(out, 'images'), path.join(site, 'images'), { recursive: true });
+    console.log(`wrote ${site}`);
     break;
   }
 
