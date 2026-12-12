@@ -6,7 +6,8 @@ TypeScript running directly on Node ≥ 24 (built-in zstd and type stripping). I
 ```sh
 node src/cli.ts info                      # bundles, entry counts, datatable summary
 node src/cli.ts rooms --grids             # out/rooms.json: every room, world position, size, tile grid
-node src/cli.ts devmap --seed ../bs-dev-map/src/components/Map/Rooms   # dev-map Rooms/*.json
+node src/cli.ts devmap --seed ../bs-dev-map/src/components/Map/Rooms   # dev-map Rooms/*.json and Markers/*.json
+node src/cli.ts markers                   # out/markers.json: NPC placements (name, room, world tile, level)
 node src/cli.ts images [--mips] [--png]   # out/images/*.webp (quality 90) or *.png + out/images.json
 node src/cli.ts strings                   # glyph table, $symbols, every datatable string
 node src/cli.ts shaders                   # DXBC blobs
@@ -25,6 +26,10 @@ The `gh-pages` branch holds the built site: https://brightershores-cartographers
 2. `node src/cli.ts devmap --seed <dev-map>/src/components/Map/Rooms`
 3. Copy `out/devmap/Rooms/hopeport.json` and `hopeforest.json` over the dev-map's files. `other.json` holds every room
    outside those two areas: Mine of Mantuban, Crenopolis, Stonemaw, and so on.
+4. `out/devmap/Markers/*.json` has the NPC markers in the dev-map's marker format, split the same way. Named NPCs get
+   `npc_purple.png`; generic ones (foes, fishing spots, training dummies) are named `?` with `npc_gray.png`. Every
+   quest state of an NPC has its own placement, so expect a few extra markers per quest NPC (the Captain at his
+   office door during the tutorial, and so on).
 
 Rooms come out as their floor outline (`src/outline.ts`, see below); `--rects` writes interior rectangles instead.
 Positions match the hand-drawn polygons to within a tile. Overlaid on the dev-map's stitched in-game map, the
@@ -94,10 +99,23 @@ datatable's audio table), u16; always 48 kHz. Codec 1 is Opus (music): seek bloc
 effects and voices) is QOA with 2-8 bits per residual chosen per 5040-sample block; the dequantisation tables come
 from the client. Both decode for every entry; ffprobe durations match the header.
 
+**Datatable objects and NPC markers** (`src/markers.ts`). After the constants, the pool continues with composite
+values: structs (`0x24`), lists (`0x20`) and reference arrays (`0x2c`). Each one is a node, numbered in file order
+and written after its children, so `20:1 @N` usually points at the container right before it; that calibrates the
+numbering past a stretch of bit-packed tables that doesn't parse.
+An NPC placement reads `26:<room id>  <669: x y level facing>  0c  $chunk ... 0c <name>`, with x, y in
+the room's tile grid (one tile up-left of the interior is 0,0); the class-669 struct is inline or a pool node. Room
+records don't store their own id: after `$all` they list the ids their exits lead to and a parallel list of link
+numbers, and the room's bundle-2 entry has one class-510 struct per exit (exit tile, link number, arrival tile in
+the other room). The arrival tile pins the other room's position, which identifies it; 431 of the ids resolve
+this way. Placements in the other ids (about a fifth: rooms findRooms misses, and three ids that aren't rooms) are
+left out. Against the dev-map's hand-placed markers: around the Training Ground and Barracks the named NPCs and
+the dummies land on the same tiles; 26 of 65 named dev-map NPCs match a placement exactly. The rest weren't checked
+one by one; likely causes are other quest states, wandering foes, and rooms whose id didn't resolve.
+
 ## Not done yet
 
-- Map markers (NPCs, objects, items). A room record lists its spawns as references (e.g. the Barracks lists 7),
-  and bundle-2 placements reference datatable records (`0x26`). Resolving those needs the datatable's record section
-  indexed: its records mix typed values with schema-defined raw fields (e.g. tag `0x3cc` followed by plain varint
-  node lists), so each record class needs its field layout worked out.
+- Object and item markers (trunks, quill and ink, gathering spots). They aren't placed like NPCs (no class-669
+  struct): the scene meshes sit in the room's bundle-2 tile lists, and item records point at those meshes.
+- Names of generic NPCs (foes, fishing spots): the name slot holds a reference to a text object instead of a string.
 - Mesh → texture and mesh/animation → rig links (same datatable records).

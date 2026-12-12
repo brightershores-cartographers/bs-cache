@@ -53,3 +53,14 @@ test('room outline follows walls and the door alcove', { skip: !have && 'game fi
   assert.ok(Math.max(...ys) - Math.min(...ys) > 6, 'alcove below the main body');
   assert.ok(ring.length > 4, 'not a plain rectangle');
 });
+
+test('NPC markers land on their room tiles', { skip: !have && 'game files not found' }, async () => {
+  const { npcMarkers } = await import('../src/markers.ts');
+  const files = new GameFiles(dir);
+  const { markers } = npcMarkers(new Datatable(files.datatable()), files);
+  const at = (x: number, y: number) => markers.filter((m) => m.x === x && m.y === y);
+  // Ingrina Pelegrin stands in the Barracks; the training dummies (generic, unnamed) in a column of the Training Ground
+  assert.ok(at(15, 4).some((m) => m.name === 'Ingrina Pelegrin' && m.room.name === 'Barracks'));
+  for (const y of [13, 14, 15]) assert.ok(at(2, y).some((m) => m.room.name === 'Training Ground'), `dummy at 2,${y}`);
+  assert.ok(at(3, 21).some((m) => m.name === 'Robyn Nockright'));
+});

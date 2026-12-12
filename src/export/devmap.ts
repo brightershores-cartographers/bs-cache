@@ -127,3 +127,36 @@ export function toDevMap(
   }
   return out;
 }
+
+export interface DevMapMarker {
+  name: string;
+  image: string;
+  type: 'marker';
+  x: number;
+  y: number;
+}
+
+/**
+ * Markers in the dev-map's format (src/components/Map/Markers/*.json), grouped like the rooms: each marker takes
+ * the offset of its room's region. Identical name + tile pairs (the same NPC in several quest states) are merged.
+ */
+export function markersToDevMap(
+  markers: { name: string | null; room: Room; x: number; y: number }[],
+  regions: Map<Room, Region>,
+  opts: DevMapOptions,
+  icon: (m: { name: string | null }) => string = (m) => (m.name ? 'npc_purple.png' : 'npc_gray.png'),
+): Record<string, DevMapMarker[]> {
+  const out: Record<string, DevMapMarker[]> = {};
+  const seen = new Set<string>();
+  for (const m of markers) {
+    const region = regions.get(m.room);
+    const [ox, oy] = region?.offset ?? opts.defaultOffset;
+    const key = region?.name ?? 'other';
+    const name = m.name ?? '?';
+    const id = `${key}|${name}|${m.x}|${m.y}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    (out[key] ??= []).push({ name, image: icon(m), type: 'marker', x: m.x + ox, y: m.y + oy });
+  }
+  return out;
+}
