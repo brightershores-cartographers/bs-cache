@@ -104,7 +104,7 @@ function renderRoom(r) {
       const ch = tiles[y * w + x];
       if (ch < 'a') continue; // floor cells only; the frame stands for the walls
       const slot = ground ? +ground[y * w + x] : 1;
-      const lv = ch.charCodeAt(0) - 97;
+      const lv = ch === '~' ? 1 : ch.charCodeAt(0) - 97; // '~': the grid's outer ring, under the walls
       const wet = (i) => ground?.[i] === '2';
       // raised walkable cells in a bay, or on or next to water, are boards: a pier or a boat's deck
       const boards = r.zone !== 'interior' && lv >= 2 && (r.wet > 0.3 || wet(y * w + x) || [y * w + x - 1, y * w + x + 1, (y - 1) * w + x, (y + 1) * w + x].some(wet));
@@ -175,6 +175,62 @@ export async function initMap() {
   }
   const order = [...rooms].sort((a, b) => ZONE_ORDER.indexOf(a.zone) - ZONE_ORDER.indexOf(b.zone) || b.area - a.area);
   for (const r of rooms) r.bitmap = renderRoom(r);
+
+  // Seams: where two rooms with an exit between them touch, floor to floor, the game map leaves out the frame
+  // and draws a thin line with a jigsaw tab on each tile edge. Each seam is a run of unit edges in world tiles.
+  const seams = [];
+  {
+    const at = new Map();
+    rooms.forEach((r, i) => {
+      if (!r.tiles) return;
+      for (let k = 0; k < r.w * r.h; k++) {
+        if (r.tiles[k] < 'a' || r.tiles[k] === '~') continue;
+        const key = `${r.x + (k % r.w)},${r.y + Math.floor(k / r.w)}`;
+        (at.get(key) ?? at.set(key, []).get(key)).push(i);
+      }
+    });
+    const linked = new Set();
+    rooms.forEach((r, i) => r.exits.forEach((e) => linked.add(`${Math.min(i, e.to)}|${Math.max(i, e.to)}`)));
+    rooms.forEach((r, i) => {
+      r.seams = [];
+      if (!r.tiles) return;
+      for (let k = 0; k < r.w * r.h; k++) {
+        if (r.tiles[k] < 'a' || r.tiles[k] === '~') continue;
+        const x = r.x + (k % r.w), y = r.y + Math.floor(k / r.w);
+        for (const [dx, dy] of [[1, 0], [0, 1], [-1, 0], [0, -1]]) {
+          const lx = k % r.w + dx, ly = Math.floor(k / r.w) + dy;
+          if (lx >= 0 && ly >= 0 && lx < r.w && ly < r.h && r.tiles[ly * r.w + lx] >= 'a') continue;
+          const other = at.get(`${x + dx},${y + dy}`)?.find((j) => j !== i && linked.has(`${Math.min(i, j)}|${Math.max(i, j)}`));
+          if (other === undefined) continue;
+          // the unit edge between the two cells
+          const e = dx ? [x + (dx > 0 ? 1 : 0), y, x + (dx > 0 ? 1 : 0), y + 1] : [x, y + (dy > 0 ? 1 : 0), x + 1, y + (dy > 0 ? 1 : 0)];
+          r.seams.push(e);
+          r.seamCells ??= new Set();
+          r.seamCells.add(`${other}|${x},${y}`);
+          if (i < other) seams.push({ e, rooms: [r, rooms[other]] });
+        }
+      }
+    });
+  }
+  /** Path of a seam edge: a straight line with a jigsaw tab in the middle, turned to alternate sides. */
+  function seamPath(path, [x0, y0, x1, y1]) {
+    const ux = x1 - x0, uy = y1 - y0;
+    const side = (x0 + y0) % 2 ? 1 : -1;
+    const nx = -uy * side, ny = ux * side;
+    const pt = (u, v) => [x0 + ux * u + nx * v, y0 + uy * u + ny * v];
+    path.moveTo(x0, y0);
+    const neck = 0.06, r = 0.1, cv = 0.05 + r;
+    path.lineTo(...pt(0.5 - neck, 0));
+    path.lineTo(...pt(0.5 - neck, 0.05));
+    // round the far side of the bulb, from the left of the neck to its right
+    const a0 = Math.atan2(0.05 - cv, -neck), a1 = Math.atan2(0.05 - cv, neck) - Math.PI * 2;
+    for (let k = 1; k <= 14; k++) {
+      const a = a0 + ((a1 - a0) * k) / 14;
+      path.lineTo(...pt(0.5 + r * Math.cos(a), cv + r * Math.sin(a)));
+    }
+    path.lineTo(...pt(0.5 + neck, 0));
+    path.lineTo(x1, y1);
+  }
 
   const kinds = ['npc', 'foe', 'tree', 'obj'];
   const markers = rawMarkers.map(([k, name, x, y, ri]) => ({ kind: kinds[k], name, x, y, room: rooms[ri] }));
@@ -301,6 +357,19 @@ export async function initMap() {
 
   /** Frame along a room's outline: thin path-coloured edge outdoors, a stone wall around buildings. */
   function frame(r) {
+    if (!r.seams.length) return frameStroke(r);
+    // leave the frame out along seams
+    const hw = Math.max(0.3, 5 * (1 / scale));
+    const clip = new Path2D();
+    clip.rect(r.x - 2, r.y - 2, r.w + 4, r.h + 4);
+    for (const [x0, y0, x1, y1] of r.seams) clip.rect(Math.min(x0, x1) - (x0 === x1 ? hw : 0), Math.min(y0, y1) - (y0 === y1 ? hw : 0), Math.abs(x1 - x0) + (x0 === x1 ? 2 * hw : 0), Math.abs(y1 - y0) + (y0 === y1 ? 2 * hw : 0));
+    ctx.save();
+    ctx.clip(clip, 'evenodd');
+    frameStroke(r);
+    ctx.restore();
+  }
+
+  function frameStroke(r) {
     const kind = r.zone !== 'interior' && r.wet > 0.3 ? 'shore' : ZONES[r.zone].border, p = r.path;
     const px = 1 / scale;
     ctx.lineJoin = 'miter';
@@ -322,16 +391,28 @@ export async function initMap() {
       return;
     }
     if (kind === 'path') {
+      // a cobbled band along the edge with the wall's dark core, like the game map
+      const t = Math.max(0.16, 1.6 * px, Math.min(0.34, 9 * px));
       ctx.strokeStyle = '#2a2015';
-      ctx.lineWidth = Math.max(0.3, 3.2 * px);
+      ctx.lineWidth = t + Math.max(0.14, 1.6 * px);
       ctx.stroke(p);
       ctx.strokeStyle = '#b8874a';
-      ctx.lineWidth = Math.max(0.16, 1.6 * px);
+      ctx.lineWidth = t;
       ctx.stroke(p);
+      if (scale >= 8) {
+        ctx.strokeStyle = '#8e6434';
+        ctx.lineWidth = t * 0.7;
+        ctx.setLineDash([0.12, 0.13]);
+        ctx.stroke(p);
+        ctx.setLineDash([]);
+        ctx.strokeStyle = '#15110c';
+        ctx.lineWidth = Math.max(1.2 * px, 0.08);
+        ctx.stroke(p);
+      }
       return;
     }
     const wall = kind === 'rock' ? ['#18151b', '#6d6570', '#4f4853'] : ['#1a1815', '#aaa395', '#7f796d'];
-    const t = Math.max(0.42, 5 * px);
+    const t = Math.max(0.42, 5 * px, Math.min(0.5, 12 * px));
     ctx.strokeStyle = wall[0];
     ctx.lineWidth = t + Math.max(0.12, 2 * px);
     ctx.stroke(p);
@@ -345,8 +426,8 @@ export async function initMap() {
       ctx.setLineDash([0.06, 0.44]);
       ctx.stroke(p);
       ctx.setLineDash([]);
-      ctx.strokeStyle = wall[2];
-      ctx.lineWidth = Math.max(0.03, 0.8 * px);
+      ctx.strokeStyle = '#141210';
+      ctx.lineWidth = Math.max(1.4 * px, 0.11);
       ctx.stroke(p);
     }
   }
@@ -537,6 +618,19 @@ export async function initMap() {
       ctx.lineCap = 'butt';
     }
     for (const r of vis) if (r.path) frame(r);
+    if (scale >= 3) {
+      const path = new Path2D();
+      const visible = new Set(vis);
+      for (const sm of seams) {
+        if (!visible.has(sm.rooms[0]) && !visible.has(sm.rooms[1])) continue;
+        if (scale >= 8) seamPath(path, sm.e);
+        else path.moveTo(sm.e[0], sm.e[1]), path.lineTo(sm.e[2], sm.e[3]);
+      }
+      ctx.strokeStyle = 'rgba(24,18,12,.8)';
+      ctx.lineWidth = Math.max(0.025, 1.1 / scale);
+      ctx.lineJoin = 'round';
+      ctx.stroke(path);
+    }
     if (hover?.room?.path && hover.room !== sel) {
       ctx.strokeStyle = 'rgba(255,255,255,.55)';
       ctx.lineWidth = 2 / scale;
@@ -559,6 +653,7 @@ export async function initMap() {
       const s = clamp(scale * 0.22, 2.5, 6);
       for (const r of vis)
         for (const e of r.exits) {
+          if (r.seamCells?.has(`${e.to}|${e.x},${e.y}`)) continue; // the seam shows the way through
           const px = sx(e.x + 0.5), py = sy(e.y + 0.5);
           const to = rooms[e.to];
           const far = Math.hypot(to.cx - e.x, to.cy - e.y) > Math.max(to.w, r.w) * 1.5 + 6;
