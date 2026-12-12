@@ -20,6 +20,7 @@ import { parseRig } from './rigs.ts';
 import { parseAnimation } from './anims.ts';
 import { allRigs, rigForAnimation, rigForMesh } from './match.ts';
 import { toGlb } from './export/gltf.ts';
+import { siteMap } from './export/site.ts';
 import { AUDIO_SAMPLE_RATE, convertAudio } from './audio.ts';
 
 const USAGE = `usage: bs-cache <command> [--game <dir>] [--out <dir>] [options]
@@ -283,7 +284,7 @@ switch (cmd) {
     if (!fs.existsSync(imagesJson)) throw new Error(`run "images" first (${imagesJson} not found)`);
     mkdir(path.join(site, 'data'));
     const dt = new Datatable(files.datatable());
-    const rooms = findRooms(dt).map((r) => ({ ...r, environment: roomEnvironment(files, r), grid: roomGrid(files, r)?.cells }));
+    const rooms = siteMap(dt, files);
     const strings = dt.pool.values.filter((v) => v.tag === TAG.string).map((v) => dt.text(v.v));
     const images = JSON.parse(fs.readFileSync(imagesJson, 'utf8')) as { files?: string[] }[];
     const withFiles = images.filter((e) => e.files?.length);
@@ -292,11 +293,12 @@ switch (cmd) {
     fs.writeFileSync(path.join(site, 'data', 'images.json'), JSON.stringify(withFiles));
     fs.writeFileSync(path.join(site, 'data', 'meta.json'), JSON.stringify({
       built: fs.statSync(path.join(opt.game!, 'assetBundle0')).mtime.toISOString().slice(0, 10),
-      rooms: rooms.length,
+      rooms: rooms.rooms.length,
+      markers: rooms.markers.length,
       images: withFiles.reduce((n, e) => n + e.files!.length, 0),
       strings: strings.length,
     }));
-    fs.cpSync(new URL('../web/index.html', import.meta.url), path.join(site, 'index.html'));
+    for (const f of ['index.html', 'map.js']) fs.cpSync(new URL(`../web/${f}`, import.meta.url), path.join(site, f));
     fs.writeFileSync(path.join(site, '.nojekyll'), '');
     fs.cpSync(path.join(out, 'images'), path.join(site, 'images'), { recursive: true });
     console.log(`wrote ${site}`);

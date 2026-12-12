@@ -13,8 +13,12 @@ node src/cli.ts strings                   # glyph table, $symbols, every datatab
 node src/cli.ts shaders                   # DXBC blobs
 node src/cli.ts audio [--raw]             # WAV + Ogg Opus, audio.json
 node src/cli.ts dump <0-8>                # raw decompressed entries of one bundle
-node src/cli.ts site                      # out/site: static browser (rooms map, textures, strings); run images first
+node src/cli.ts site                      # out/site: static browser (map, textures, strings); run images first
 ```
+
+The site's map draws every room from its elevation grid and floor outline (shaded by height, coloured by kind of
+area), with doors between rooms, NPC and object markers, search over rooms and marker names, a minimap, and
+shareable views in the URL (`#rooms/<x>/<y>/<zoom>/<room>`). Clicking a door goes to the room behind it.
 
 The `gh-pages` branch holds the built site: https://brightershores-cartographers.github.io/bs-cache/
 
@@ -82,7 +86,8 @@ layout was chosen by how smooth the decoded sample textures came out, and checke
 - the tile grid: a cell's height level is its low byte (or third byte when the value is wider than 16 bits, which
   also carries door flags 0x100-0x800) minus 0xf0. Level 0 is nothing, 1 the ground, higher levels raised ground,
   walls and cliffs. Floor = the largest connected region of levels 1-3, plus inner raised cells touching it, holes
-  filled.
+  filled. Rooms on higher ground (many caves, some clearings: walkable cells at 5-9) use their most common level
+  below the top one as the base instead of 1.
 - the room's map drawing in its datatable record: after the grid size, `0x9105`, a struct, a list of 2x2 block
   positions and one int per block with a byte per tile (9 = open, 1/8 = wall, b = solid fixture). Whatever the
   walls enclose is added to the floor.

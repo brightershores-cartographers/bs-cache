@@ -7,6 +7,10 @@
 //   floor = largest connected region of levels 1..3
 //         + raised cells (levels 1..6 not on the edge of the level-1..6 region) touching that floor
 //         + anything the result encloses (pillars, fountains, fences)
+//
+// Some rooms (many caves, a few clearings) stand on higher ground: their walkable cells are at levels 5-9 and the
+// walls above that. When levels 1..3 cover less than a quarter of the room, the ranges move up to the room's
+// most common level below its highest one (base): floor 1..base+2, raised 1..base+5.
 
 export function level(v: number | null): number {
   if (v == null) return 0;
@@ -58,8 +62,20 @@ function fillHoles(m: boolean[], w: number, h: number): boolean[] {
 /** Cells (row-major, same size as the grid) that belong to the room's floor. */
 export function floorMask(w: number, h: number, cells: (number | null)[]): boolean[] {
   const lv = cells.map(level);
-  const low = fillHoles(largestComponent(lv.map((l) => l >= 1 && l <= 3), w, h), w, h);
-  const raised = lv.map((l) => l >= 1 && l <= 6);
+  let [lowMax, raisedMax] = [3, 6];
+  let low = fillHoles(largestComponent(lv.map((l) => l >= 1 && l <= lowMax), w, h), w, h);
+  const used = lv.filter((l) => l > 0).length;
+  if (low.filter(Boolean).length < used / 4) {
+    const top = Math.max(...lv);
+    const counts = new Map<number, number>();
+    lv.forEach((l, i) => l > 0 && l < top && !onEdge(i, w, h) && counts.set(l, (counts.get(l) ?? 0) + 1));
+    const base = [...counts].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0]?.[0];
+    if (base !== undefined && base > 1) {
+      [lowMax, raisedMax] = [base + 2, base + 5];
+      low = fillHoles(largestComponent(lv.map((l) => l >= 1 && l <= lowMax), w, h), w, h);
+    }
+  }
+  const raised = lv.map((l) => l >= 1 && l <= raisedMax);
   const inner = raised.map((r, i) => r && !onEdge(i, w, h) && neighbours(i, w, h).every((j) => raised[j]));
   const near = low.map((v, i) => v || neighbours(i, w, h).some((j) => low[j]));
   return fillHoles(low.map((v, i) => v || (inner[i]! && near[i]!)), w, h);
