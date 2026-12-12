@@ -96,6 +96,8 @@ export function toDevMap(
   opts: DevMapOptions,
   seeds: Record<string, Set<string>> = {},
   env: Map<Room, number | null> = new Map(),
+  /** outline ring per room in grid-cell corners (outline.ts); rooms without one are written as rectangles */
+  outlines: Map<Room, [number, number][]> = new Map(),
 ): Record<string, DevMapRoom[]> {
   const out: Record<string, DevMapRoom[]> = {};
   const regions = assignRegions(rooms, opts, seeds, env);
@@ -105,6 +107,13 @@ export function toDevMap(
     const x0 = room.x + ox, y0 = room.y + oy;
     const x1 = x0 + room.width - 2, y1 = y0 + room.height - 2;
     const key = region?.name ?? 'other';
+    const ring = outlines.get(room);
+    if (ring?.length) {
+      // grid cell (0,0) is one tile up-left of the interior origin
+      const points = ring.map(([x, y]) => ({ x: x + x0 - 1, y: y + y0 - 1 }));
+      (out[key] ??= []).push({ name: room.name, points: [...points, points[0]!] });
+      continue;
+    }
     (out[key] ??= []).push({
       name: room.name,
       points: [

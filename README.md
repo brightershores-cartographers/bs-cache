@@ -10,7 +10,7 @@ node src/cli.ts devmap --seed ../bs-dev-map/src/components/Map/Rooms   # dev-map
 node src/cli.ts images [--mips] [--png]   # out/images/*.webp (quality 90) or *.png + out/images.json
 node src/cli.ts strings                   # glyph table, $symbols, every datatable string
 node src/cli.ts shaders                   # DXBC blobs
-node src/cli.ts audio                     # raw audio entries + header bytes
+node src/cli.ts audio [--raw]             # WAV + Ogg Opus, audio.json
 node src/cli.ts dump <0-8>                # raw decompressed entries of one bundle
 node src/cli.ts site                      # out/site: static browser (rooms map, textures, strings); run images first
 ```
@@ -26,11 +26,11 @@ The `gh-pages` branch holds the built site: https://brightershores-cartographers
 3. Copy `out/devmap/Rooms/hopeport.json` and `hopeforest.json` over the dev-map's files. `other.json` holds every room
    outside those two areas: Mine of Mantuban, Crenopolis, Stonemaw, and so on.
 
-Rooms come out as their interior rectangle. On the 141 rooms that also exist in the hand-drawn polygons, the
-position matches to within a tile. The average overlap is 0.75 (Hopeport) and 0.67 (Hopeforest) intersection-over-union.
-The gap comes from L-shapes and door alcoves that the rectangles don't follow. The dev-map backgrounds were stitched
-by hand, so Hopeforest sits 25 tiles left of where the game puts it. `src/export/devmap.ts` holds those per-area
-offsets. The world origin (0,0) is the top-left tile of Captain Degreene's Office.
+Rooms come out as their floor outline (`src/outline.ts`, see below); `--rects` writes interior rectangles instead.
+Positions match the hand-drawn polygons to within a tile. Overlaid on the dev-map's stitched in-game map, the
+outlines follow the rooms' walls, alcoves and door passages. The stitching itself drifts: Hopeforest sits 25 tiles
+left of where the game puts it, and its southern half is off by another tile or two. `src/export/devmap.ts` holds the
+per-area offsets. The world origin (0,0) is the top-left tile of Captain Degreene's Office.
 
 The seed folder keeps rooms of other areas out of a region. Mines and similar places share world coordinates with
 the overworld, so the export grows each region from the rooms already in it and filters by the room's environment
@@ -41,12 +41,12 @@ reference.
 | bundle | contents | status |
 |---|---|---|
 | 0 | datatable: glyphs, audio table, `$symbols`, named-node hashes, constant pool, game records | header + pool + room records |
-| 1 | animations | raw |
+| 1 | animations | → glTF on a best-fit rig (`src/anims.ts`) |
 | 2 | metadata: typed-value entries (mesh bounds, room data, …) | 17,016 of 17,100 entries parse fully |
 | 3 | images | BC1/BC3/BC4/BC5/BC5-signed/RGBA → WebP or PNG |
 | 4, 7 | pixel / vertex shaders | split into DXBC |
-| 5, 6 | meshes, rigs | raw |
-| 8 | audio | raw + header bytes |
+| 5, 6 | meshes, rigs | → glTF, skinned (`src/meshes.ts`, `src/rigs.ts`) |
+| 8 | audio | → WAV (BSLPC) and Ogg Opus (`src/audio.ts`) |
 
 Container: `u32` BE length of a zstd header, then the header (varint count + one varint stored size per entry),
 then the entries. Bundle 0 is a single zstd frame. Bundle 3 entries are several zstd frames followed by a
@@ -71,9 +71,33 @@ nothing and `0xf1` for floor; the other codes aren't decoded yet.
 indices. `unsplit` in `src/formats/bcn.ts` rebuilds standard blocks. The BC1/BC4 layout is certain. The BC3/BC5
 layout was chosen by how smooth the decoded sample textures came out, and checked by eye.
 
+**Room outlines** (`src/outline.ts`). Two sources are combined:
+- the tile grid: a cell's height level is its low byte (or third byte when the value is wider than 16 bits, which
+  also carries door flags 0x100-0x800) minus 0xf0. Level 0 is nothing, 1 the ground, higher levels raised ground,
+  walls and cliffs. Floor = the largest connected region of levels 1-3, plus inner raised cells touching it, holes
+  filled.
+- the room's map drawing in its datatable record: after the grid size, `0x9105`, a struct, a list of 2x2 block
+  positions and one int per block with a byte per tile (9 = open, 1/8 = wall, b = solid fixture). Whatever the
+  walls enclose is added to the floor.
+
+**Meshes** (assetBundle5, little-endian unlike everything else). A vertex buffer then u16 indices; counts aren't
+stored and are recovered from the data. Stride 28 (static) or 36 (skinned): position f32×3, normal 3×10-bit,
+UV2 u16×2, UV u16×2 (/32768), tangent 3×10-bit + sign, then joints u8×4 and weights u8×4.
+**Rigs** (assetBundle6): bones depth-first, each a 3×4 local matrix, scale, quaternion, translation, child count.
+**Animations** (assetBundle1): one track per bone; scale and translation keys as f32, rotations as zigzag-delta
+varints accumulated in int16 (÷32767); 1 key or one per frame at 50 fps. Which rig a mesh or animation uses is
+stored in datatable records that aren't decoded, so `src/match.ts` picks the best-fitting rig.
+
+**Audio** (assetBundle8, uncompressed). Header: u8 codec, u8 channels, u32 BE samples per channel (also in the
+datatable's audio table), u16; always 48 kHz. Codec 1 is Opus (music): seek blocks of 16 packets (u32 offset +
+16 u16 packet ends) followed by plain Opus packets, repackaged into Ogg without re-encoding. Codec 2 ("BSLPC",
+effects and voices) is QOA with 2-8 bits per residual chosen per 5040-sample block; the dequantisation tables come
+from the client. Both decode for every entry; ffprobe durations match the header.
+
 ## Not done yet
 
-- Exact room outlines from the tile grid: the tile codes above `0xf1` aren't decoded.
-- Room contents (NPCs, objects, items) for map markers. The bundle-2 room data references datatable records
-  (`0x26`), but the datatable's record section isn't indexed yet.
-- Meshes, rigs, animations, audio codecs.
+- Map markers (NPCs, objects, items). A room record lists its spawns as references (e.g. the Barracks lists 7),
+  and bundle-2 placements reference datatable records (`0x26`). Resolving those needs the datatable's record section
+  indexed: its records mix typed values with schema-defined raw fields (e.g. tag `0x3cc` followed by plain varint
+  node lists), so each record class needs its field layout worked out.
+- Mesh → texture and mesh/animation → rig links (same datatable records).

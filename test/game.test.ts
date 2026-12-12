@@ -39,3 +39,17 @@ test('image tables', { skip: !have && 'game files not found' }, () => {
   const e = parseImageEntry(2, b3.stored(2));
   assert.ok(e && e.images.length > 0);
 });
+
+test('room outline follows walls and the door alcove', { skip: !have && 'game files not found' }, async () => {
+  const { roomMapCells } = await import('../src/rooms.ts');
+  const { roomMask, traceRings } = await import('../src/outline.ts');
+  const files = new GameFiles(dir);
+  const dt = new Datatable(files.datatable());
+  const b = findRooms(dt).find((r) => r.name === 'Barracks')!;
+  const g = roomGrid(files, b)!;
+  const ring = traceRings(roomMask(g.width, g.height, g.cells, roomMapCells(dt, b)), g.width, g.height)[0]!;
+  const xs = ring.map(([x]) => x), ys = ring.map(([, y]) => y);
+  assert.equal(Math.max(...xs) - Math.min(...xs), 12, 'interior width');
+  assert.ok(Math.max(...ys) - Math.min(...ys) > 6, 'alcove below the main body');
+  assert.ok(ring.length > 4, 'not a plain rectangle');
+});

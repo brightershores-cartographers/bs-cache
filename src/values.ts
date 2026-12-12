@@ -44,14 +44,17 @@ export const TAGS: Record<number, string> = {
   0x30: 'ffffffffffff', // 3x4 matrix
   0x33: 'vv',
   0x37: 'vv',
-  0x39: 'iii',
+  0x39: 'iiii', // int rectangle
   0x3c: 'iiii',
+  0x41: 'ii',
+  0x60: 'i',
   0x3d: 'ffff',
   0x40: 'f',
   0x47: 'v',
   0x48: 'iiii',
   0x67: 'v',
   0x73: 'v',
+  0x9105: 'v', // a room's map block header (rooms.ts → roomMapCells)
 };
 
 export const TAG = {

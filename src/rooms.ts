@@ -130,3 +130,31 @@ export function roomGrid(files: GameFiles, room: Room): RoomGrid | null {
   });
   return { width: room.width, height: room.height, cells };
 }
+
+/**
+ * The room's in-game map drawing, from its datatable record: after the grid size comes a 0x9105 value, a struct,
+ * then two lists of the same length: block positions (int pairs, grid coordinates, 2x2 tiles each, the grid
+ * plus a one-tile ring) and one int per block holding a code per tile, little-endian bytes in the order
+ * top-left, top-right, bottom-left, bottom-right. 9 = open map area (floor, or the shadow outside the walls),
+ * other codes are walls and fixtures (1, 8 = wall; b = solid furniture like a fountain).
+ */
+export function roomMapCells(dt: Datatable, room: Room): Map<string, number> | null {
+  const { values } = readValues(new Reader(dt.buf, room.record), SCAN_TOKENS + 400);
+  const k = values.findIndex((v) => v.tag === 0x9105);
+  const list = values[k + 2];
+  if (k < 0 || list?.tag !== TAG.list) return null;
+  const n = list.v[0]!;
+  const res = (v: Value | undefined) => (v?.tag === TAG.ref ? dt.pool.get(v.v[0]!) : v);
+  const out = new Map<string, number>();
+  for (let i = 0; i < n; i++) {
+    const p = res(values[k + 3 + i]), c = res(values[k + 4 + n + i]);
+    if (p?.tag !== TAG.intPair || c?.tag !== TAG.int) return null;
+    const v = c.v[0]! >>> 0;
+    const [x, y] = p.v as [number, number];
+    out.set(`${x},${y}`, v & 255);
+    out.set(`${x + 1},${y}`, (v >>> 8) & 255);
+    out.set(`${x},${y + 1}`, (v >>> 16) & 255);
+    out.set(`${x + 1},${y + 1}`, v >>> 24);
+  }
+  return out;
+}

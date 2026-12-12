@@ -8,9 +8,17 @@ import { BUNDLE_NAMES, DEFAULT_GAME_DIR, GameFiles } from './bundles.ts';
 import { Datatable } from './datatable.ts';
 import { imageEntries, subImagePng, subImageWebp, IMAGE_FORMATS } from './images.ts';
 import { splitShaders } from './shaders.ts';
-import { findRooms, roomEnvironment, roomGrid } from './rooms.ts';
+import { findRooms, roomEnvironment, roomGrid, roomMapCells } from './rooms.ts';
 import { DEV_MAP_2024, toDevMap } from './export/devmap.ts';
 import { TAG } from './values.ts';
+import { roomMask, traceRings } from './outline.ts';
+import type { Room } from './rooms.ts';
+import { parseMesh } from './meshes.ts';
+import { parseRig } from './rigs.ts';
+import { parseAnimation } from './anims.ts';
+import { allRigs, rigForAnimation, rigForMesh } from './match.ts';
+import { toGlb } from './export/gltf.ts';
+import { AUDIO_SAMPLE_RATE, convertAudio } from './audio.ts';
 
 const USAGE = `usage: bs-cache <command> [--game <dir>] [--out <dir>] [options]
 
@@ -19,12 +27,15 @@ commands:
   dump <bundle>        write every entry of assetBundle<bundle>, decompressed, to <out>/b<bundle>/<i>.bin
   images [--mips] [--png]  decode assetBundle3 to WebP, or PNG with --png (largest level only unless --mips);
                        writes images.json
+  meshes               assetBundle5 → <out>/meshes/<i>.glb (skinned meshes get their best-fit rig); meshes.json
+  rigs                 assetBundle6 → <out>/rigs/<i>.glb (skeletons) + rigs.json
+  anims                assetBundle1 → <out>/anims/<i>.glb (animation on its best-fit rig) + anims.json
   shaders              split assetBundle4/7 into DXBC blobs
-  audio                write assetBundle8 entries with their header fields (audio.json)
+  audio [--raw]        decode assetBundle8: WAV (BSLPC effects/voices) and Ogg Opus (music); audio.json
   strings              glyph table, $symbols and every string in the datatable pool (strings.json)
-  rooms [--grids]      rooms with world position and size (rooms.json); --grids adds tile codes
+  rooms [--grids]      rooms with world position, size and floor outline (rooms.json); --grids adds tile codes
   site                 static browser (web/index.html + data) in <out>/site; run \`images\` first
-  devmap [--seed <dir>] rooms as dev-map Rooms/*.json files (one per region). --seed points at the dev-map's
+  devmap [--seed <dir>] [--rects]  rooms (floor outlines; --rects for interior rectangles) as dev-map Rooms/*.json files (one per region). --seed points at the dev-map's
                        src/components/Map/Rooms: rooms already listed there anchor each region, which keeps
                        overlapping areas of other episodes (mines, interiors) out of it
 
@@ -39,6 +50,8 @@ const { values: opt, positionals } = parseArgs({
     mips: { type: 'boolean', default: false },
     png: { type: 'boolean', default: false },
     grids: { type: 'boolean', default: false },
+    rects: { type: 'boolean', default: false },
+    raw: { type: 'boolean', default: false },
     seed: { type: 'string' },
     help: { type: 'boolean', short: 'h', default: false },
   },
@@ -119,6 +132,56 @@ switch (cmd) {
     break;
   }
 
+  case 'meshes': {
+    const b = files.bundle(5);
+    const dir = path.join(out, 'meshes');
+    mkdir(dir);
+    const rigs = allRigs(files);
+    const manifest = [];
+    for (let i = 0; i < b.count; i++) {
+      try {
+        const mesh = parseMesh(b.data(i));
+        const match = mesh.joints ? rigForMesh(files, mesh) : null;
+        fs.writeFileSync(path.join(dir, `${i}.glb`), toGlb({ name: `mesh${i}`, mesh, rig: match ? rigs[match.rig] : undefined }));
+        manifest.push({ index: i, stride: mesh.stride, vertexCount: mesh.vertexCount, triangles: mesh.indices.length / 3, rig: match?.rig, rigError: match?.error });
+      } catch (e) {
+        manifest.push({ index: i, error: (e as Error).message });
+      }
+    }
+    writeJson(path.join(out, 'meshes.json'), manifest);
+    break;
+  }
+
+  case 'rigs': {
+    const b = files.bundle(6);
+    const dir = path.join(out, 'rigs');
+    mkdir(dir);
+    const manifest = [];
+    for (let i = 0; i < b.count; i++) {
+      const rig = parseRig(b.data(i));
+      fs.writeFileSync(path.join(dir, `${i}.glb`), toGlb({ name: `rig${i}`, rig }));
+      manifest.push({ index: i, bones: rig.bones.length, parents: rig.bones.map((x) => x.parent) });
+    }
+    writeJson(path.join(out, 'rigs.json'), manifest);
+    break;
+  }
+
+  case 'anims': {
+    const b = files.bundle(1);
+    const dir = path.join(out, 'anims');
+    mkdir(dir);
+    const rigs = allRigs(files);
+    const manifest = [];
+    for (let i = 0; i < b.count; i++) {
+      const animation = parseAnimation(b.data(i));
+      const match = rigForAnimation(files, animation);
+      if (match) fs.writeFileSync(path.join(dir, `${i}.glb`), toGlb({ name: `anim${i}`, rig: rigs[match.rig], animations: [{ name: `anim${i}`, animation }] }));
+      manifest.push({ index: i, durationMs: animation.durationMs, tracks: animation.tracks.length, rig: match?.rig, rigError: match?.error });
+    }
+    writeJson(path.join(out, 'anims.json'), manifest);
+    break;
+  }
+
   case 'shaders': {
     for (const i of [4, 7]) {
       const b = files.bundle(i);
@@ -138,9 +201,16 @@ switch (cmd) {
     const manifest = [];
     for (let k = 0; k < b.count; k++) {
       const d = b.data(k);
-      fs.writeFileSync(path.join(dir, `${k}.bin`), d);
-      // header layout not fully known: first byte looks like the codec, second the channel count
-      manifest.push({ index: k, size: d.length, codec: d[0], channels: d[1], head: d.subarray(0, 16).toString('hex') });
+      if (opt.raw) {
+        fs.writeFileSync(path.join(dir, `${k}.bin`), d);
+        manifest.push({ index: k, size: d.length, codec: d[0], channels: d[1] });
+        continue;
+      }
+      const r = convertAudio(d);
+      const file = `${k}.${r.ext}`;
+      fs.writeFileSync(path.join(dir, file), r.data);
+      const { channels, samples } = r.header;
+      manifest.push({ index: k, codec: r.header.codec === 1 ? 'opus' : 'bslpc', channels, samples, seconds: samples / AUDIO_SAMPLE_RATE, file });
     }
     writeJson(path.join(out, 'audio.json'), manifest);
     break;
@@ -162,8 +232,9 @@ switch (cmd) {
     const dt = new Datatable(files.datatable());
     const rooms = findRooms(dt);
     const data = rooms.map((r) => {
-      const g = opt.grids ? roomGrid(files, r) : null;
-      return { ...r, environment: roomEnvironment(files, r), grid: g?.cells };
+      const g = roomGrid(files, r);
+      const outline = g ? traceRings(roomMask(g.width, g.height, g.cells, roomMapCells(dt, r)), g.width, g.height)[0]?.map(([x, y]) => [x + r.x - 1, y + r.y - 1]) : undefined;
+      return { ...r, environment: roomEnvironment(files, r), outline, grid: opt.grids ? g?.cells : undefined };
     });
     writeJson(path.join(out, 'rooms.json'), data);
     console.log(`${rooms.length} rooms`);
@@ -181,7 +252,9 @@ switch (cmd) {
     }
     const rooms = findRooms(dt);
     const env = new Map(rooms.map((r) => [r, roomEnvironment(files, r)]));
-    const byRegion = toDevMap(rooms, DEV_MAP_2024, seeds, env);
+    const outlines = new Map<Room, [number, number][]>();
+    if (!opt.rects) for (const r of rooms) { const g = roomGrid(files, r); const ring = g && traceRings(roomMask(g.width, g.height, g.cells, roomMapCells(dt, r)), g.width, g.height)[0]; if (ring) outlines.set(r, ring); }
+    const byRegion = toDevMap(rooms, DEV_MAP_2024, seeds, env, outlines);
     for (const [region, rooms] of Object.entries(byRegion)) writeJson(path.join(out, 'devmap', 'Rooms', `${region}.json`), rooms);
     break;
   }
