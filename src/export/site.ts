@@ -6,6 +6,7 @@ import type { Datatable } from '../datatable.ts';
 import { npcMarkers, poolObjects, roomLinks, solveRoomIds } from '../markers.ts';
 import { objectMarkers } from '../objects.ts';
 import { level, roomMask, traceRings } from '../outline.ts';
+import { roomGround } from '../placements.ts';
 import { findRooms, roomEnvironment, roomGrid, roomMapCells, type Room } from '../rooms.ts';
 
 export interface SiteRoom {
@@ -22,6 +23,8 @@ export interface SiteRoom {
    * cells outside the floor (walls, cliffs). Absent when the grid doesn't decode.
    */
   tiles?: string;
+  /** ground slot per cell, '0' = base, '1' = walkable surface, '2'.. rarer (slots ranked by use over all rooms) */
+  ground?: string;
   /** floor outline rings in world tiles, outer ring first */
   rings?: [number, number][][];
   /** exits: target room index and the exit tile in world tiles */
@@ -67,6 +70,21 @@ export function siteMap(dt: Datatable, files: GameFiles): { rooms: SiteRoom[]; m
       if (!seen.has(k)) seen.add(k), out.exits.push(e);
     }
     return out;
+  });
+
+  // ground slots, ranked by how often they're used
+  const grounds = found.map((r) => {
+    try {
+      return roomGround(files, r);
+    } catch {
+      return null;
+    }
+  });
+  const use = new Map<number, number>();
+  for (const g of grounds) for (const id of g ?? []) use.set(id, (use.get(id) ?? 0) + 1);
+  const rank = new Map([...use].sort((a, b) => b[1] - a[1]).map(([id], i) => [id, Math.min(i, 9)]));
+  grounds.forEach((g, i) => {
+    if (g) rooms[i]!.ground = g.map((id) => rank.get(id)!).join('');
   });
 
   const markers: SiteMarker[] = [];

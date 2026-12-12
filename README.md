@@ -16,9 +16,12 @@ node src/cli.ts dump <0-8>                # raw decompressed entries of one bund
 node src/cli.ts site                      # out/site: static browser (map, textures, strings); run images first
 ```
 
-The site's map draws every room from its elevation grid and floor outline (shaded by height, coloured by kind of
-area), with doors between rooms, NPC and object markers, search over rooms and marker names, a minimap, and
-shareable views in the URL (`#rooms/<x>/<y>/<zoom>/<room>`). Clicking a door goes to the room behind it.
+The site's map is styled after the in-game world map: each room's floor outline on a tile grid, ground coloured by
+the room's ground slots (paths and grass, street cobbles, interior floors), stone frames around buildings, and a
+name plaque listing the room's objects and NPCs. It also has doors between rooms (click one to go through), optional
+NPC / object / tree dots, search over rooms and marker names, a minimap, and shareable views in the URL
+(`#rooms/<x>/<y>/<zoom>/<room>`). Slot colours are picked per kind of area, since the ground textures aren't
+linked to rooms yet.
 
 The `gh-pages` branch holds the built site: https://brightershores-cartographers.github.io/bs-cache/
 
@@ -131,7 +134,9 @@ how foes, gathering spots and items get names.
 
 **Object placements** (`src/placements.ts`). A room's bundle-2 entry starts with a pool of n value *trees*
 (composites with their fields), and references inside the entry index those trees. The room body starts with
-width, height and layer count (height steps). Further on, a list of width × height × layers slots holds what
+width, height and layer count (height steps). A list of width × height × 2 record ids gives each cell a ground
+slot; only five slot records exist, ranked by use: two main materials (outdoors dirt paths and grass, indoors walls
+and floor) and three rarer ones. Further on, a list of width × height × layers slots holds what
 stands on each tile as class-422 structs `{422 <record id> <variant> <flags> <offset> <list> <int>}`; the class-144
 offset moves the object by whole tiles. Lists of the same size with only a few distinct ids are terrain.
 

@@ -15,6 +15,11 @@
 //
 // Other lists of the same size hold terrain (a handful of ids repeated everywhere); the placement list is the
 // first one with more than a few distinct ids.
+//
+// Ground: a list of width * height * k datatable record ids (k = 2 so far; only the first layer is used) picks a
+// ground material slot per cell. There are five slot records in the whole game. The most common is the base
+// (grass outdoors, the walls of interiors), the second the walkable surface (paths, interior floors), the others
+// rarer (sand, ...). Which texture a slot shows depends on the room's environment, which isn't decoded.
 
 import type { GameFiles } from './bundles.ts';
 import { Reader } from './reader.ts';
@@ -67,6 +72,25 @@ function roomTree(files: GameFiles, room: Room): RoomTree {
     i = end(flat, i);
   }
   return { flat, entries, bodyStart: i };
+}
+
+/** Ground slot record id per grid cell (row-major), or null if the room has no ground list. */
+export function roomGround(files: GameFiles, room: Room): number[] | null {
+  const { flat, entries, bodyStart } = roomTree(files, room);
+  const res = (v: Value | undefined) => (v?.tag === TAG.ref ? flat[entries[v.v[0]!]!] : v);
+  const WH = room.width * room.height;
+  for (let s = bodyStart; s < flat.length; s++) {
+    const v = flat[s]!;
+    if (v.tag !== TAG.list || v.v[0] === 0 || v.v[0]! % WH) continue;
+    const ids: number[] = [];
+    for (let i = 0; i < WH; i++) {
+      const t = res(flat[s + 1 + i]);
+      if (t?.tag !== TAG.dtRef) break;
+      ids.push(t.v[0]!);
+    }
+    if (ids.length === WH) return ids;
+  }
+  return null;
 }
 
 export function roomPlacements(files: GameFiles, room: Room): Placement[] {

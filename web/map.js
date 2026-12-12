@@ -1,17 +1,23 @@
-// Rooms map: rooms rendered from their elevation grid and floor outline, doors between rooms, NPC and object
-// markers. Data: data/rooms.json from `bs-cache site` (src/export/site.ts).
+// Rooms map in the style of the in-game world map: flat tiles on a grid, paths in a lighter tone, stone frames
+// around buildings, name plaques with the room's contents listed under them. Data: data/rooms.json from
+// `bs-cache site` (src/export/site.ts).
 
 const $ = (s) => document.querySelector(s);
 const PX = 8; // prerendered pixels per tile
 
-// ---- zone palettes ---------------------------------------------------------------------------------------------
+// ---- palettes ------------------------------------------------------------------------------------------------
+// Ground slots (site.ts): 0 and 1 are the two main ground materials of a room, 2+ rarer ones. What they show
+// depends on the environment (outdoors 0 is dirt paths and 1 grass; in streets 1 is the cobbles; indoors 1 is the
+// floor). The textures aren't decoded, so the colours are chosen per kind of area.
 const ZONES = {
-  outdoor: { label: 'Outdoors', floor: [104, 138, 76], high: [168, 186, 112], wall: [52, 66, 44], edge: '#1d2a17' },
-  town: { label: 'Town & docks', floor: [164, 150, 124], high: [206, 196, 170], wall: [84, 74, 60], edge: '#2d261c' },
-  interior: { label: 'Interiors', floor: [150, 112, 74], high: [196, 160, 112], wall: [66, 46, 32], edge: '#25180f' },
-  cave: { label: 'Caves & mines', floor: [108, 96, 104], high: [152, 140, 146], wall: [40, 34, 42], edge: '#151118' },
-  water: { label: 'Sewers & lakes', floor: [82, 116, 122], high: [128, 164, 164], wall: [34, 50, 56], edge: '#0f1a1e' },
+  outdoor: { label: 'Outdoors', slots: [[201, 186, 128], [128, 141, 76], [190, 170, 118], [150, 150, 136], [112, 128, 140]], border: 'path' },
+  town: { label: 'Town & docks', slots: [[124, 136, 82], [204, 190, 140], [186, 170, 130], [150, 150, 140], [112, 128, 140]], border: 'path' },
+  interior: { label: 'Interiors', slots: null, border: 'stone' },
+  cave: { label: 'Caves & mines', slots: [[96, 90, 104], [128, 118, 124], [140, 126, 104], [110, 110, 118], [90, 104, 120]], border: 'rock' },
+  water: { label: 'Sewers & lakes', slots: [[78, 108, 116], [118, 146, 144], [140, 150, 120], [100, 110, 116], [80, 100, 130]], border: 'stone' },
 };
+// interior floors: the game gives each building its own carpet or boards; these alternate between rooms
+const INTERIOR = [[112, 52, 58], [94, 90, 68], [124, 130, 112], [120, 92, 64], [84, 96, 108], [104, 78, 96], [98, 104, 74]];
 const KEYWORDS = [
   ['water', /sewer|drain|pipe|lagoon|lake|causeway|marsh|swamp|\bsea\b/i],
   ['cave', /cave|cavern|mine|tunnel|lair|\bden\b|pit|grotto|crypt|junction|stash|vats|terminus|shaft|chamber|hollow|burrow|tomb|ruins|bypass|stairway|underground|vestere/i],
@@ -22,68 +28,60 @@ const classify = (name) => (KEYWORDS.find(([, re]) => re.test(name)) ?? ['outdoo
 const ZONE_ORDER = ['outdoor', 'town', 'water', 'cave', 'interior'];
 
 const MARKERS = [
-  { key: 'npc', label: 'NPCs', color: '#c9a2ff', ring: '#2b1745', shape: 'circle' },
-  { key: 'foe', label: 'Unnamed NPCs', color: '#ff7b6b', ring: '#3d1410', shape: 'circle' },
-  { key: 'tree', label: 'Trees', color: '#5fc46a', ring: '#10301a', shape: 'tree' },
-  { key: 'obj', label: 'Objects', color: '#f2c55c', ring: '#3a2a08', shape: 'diamond' },
+  { key: 'obj', label: 'Objects', color: '#8fd8b0', text: '#10301f', shape: 'diamond' },
+  { key: 'npc', label: 'NPCs', color: '#d6a868', text: '#2c1c0a', shape: 'circle' },
+  { key: 'tree', label: 'Trees', color: '#a9cf7c', text: '#1d3010', shape: 'tree' },
+  { key: 'foe', label: 'Unnamed NPCs', color: '#e49a8a', text: '#3a120c', shape: 'circle' },
 ];
+const STYLE = Object.fromEntries(MARKERS.map((m) => [m.key, m]));
 
 const mix = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const esc = (s) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+const rgb = (c, a = 1) => `rgba(${c.map(Math.round).join(',')},${a})`;
 
-/** Deterministic per-pixel noise so the prerender is stable between loads. */
+/** Deterministic noise so renders are stable between loads. */
 function hash(x, y) {
   let h = (x * 374761393 + y * 668265263) | 0;
   h = Math.imul(h ^ (h >>> 13), 1274126177);
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
+function nameHash(s) {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+  return h >>> 0;
+}
 
-/** Room bitmap at PX pixels per tile: floor tinted by height with hill shading, walls and cliffs darker. */
-function renderRoom(r, zone) {
-  const { w, h, tiles } = r;
+/** Colours of a room's ground slots. */
+function roomSlots(r) {
+  const z = ZONES[r.zone];
+  if (z.slots) return z.slots;
+  const floor = INTERIOR[nameHash(r.name) % INTERIOR.length];
+  return [mix(floor, [20, 18, 16], 0.3), floor, mix(floor, [230, 220, 200], 0.15), mix(floor, [20, 18, 16], 0.15), mix(floor, [200, 200, 220], 0.1)];
+}
+
+/** Room bitmap at PX pixels per tile: floor cells only, flat colour per ground slot with a faint texture. */
+function renderRoom(r) {
+  const { w, h, tiles, ground } = r;
   const c = document.createElement('canvas');
   c.width = w * PX;
   c.height = h * PX;
   if (!tiles) return c;
   const ctx = c.getContext('2d');
   const img = ctx.createImageData(c.width, c.height);
-  const at = (x, y) => (x < 0 || y < 0 || x >= w || y >= h ? '.' : tiles[y * w + x]);
-  const lev = (ch) => (ch === '.' ? -1 : ch >= 'a' ? ch.charCodeAt(0) - 97 : ch.charCodeAt(0) - 65);
-  const isFloor = (ch) => ch !== '.' && ch >= 'a';
-  // walls drawn only near the floor, so far-off cliff cells don't bloat the room
-  const nearFloor = (x, y) => {
-    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if (isFloor(at(x + dx, y + dy))) return true;
-    return false;
-  };
-  const P = ZONES[zone];
+  const slots = roomSlots(r);
   for (let y = 0; y < h; y++)
     for (let x = 0; x < w; x++) {
-      const ch = at(x, y);
-      if (ch === '.') continue;
-      const floor = isFloor(ch);
-      if (!floor && !nearFloor(x, y)) continue;
-      const L = Math.max(lev(ch), 1);
-      let base = floor ? mix(P.floor, P.high, clamp((L - 1) / 14, 0, 1)) : mix(P.wall, P.floor, clamp((L - 1) / 30, 0, 0.25));
-      // hill shading: light from the north-west
-      const nw = lev(at(x - 1, y - 1)), n = lev(at(x, y - 1)), wv = lev(at(x - 1, y));
-      const ref = Math.max(nw, n, wv);
-      if (ref >= 0) base = base.map((v) => v * clamp(1 - (ref - L) * (floor ? 0.035 : 0.06), 0.7, 1.12));
-      // edge cells of the floor get a little ambient occlusion
-      let open = 0;
-      if (floor) for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) if (!isFloor(at(x + dx, y + dy))) open++;
+      const ch = tiles[y * w + x];
+      if (ch < 'a') continue; // floor cells only; the frame stands for the walls
+      const slot = ground ? +ground[y * w + x] : 1;
+      const lv = ch.charCodeAt(0) - 97;
+      // a hint of height: raised floor slightly lighter
+      const base = mix(slots[Math.min(slot, slots.length - 1)], [255, 250, 235], clamp((lv - 1) * 0.025, -0.05, 0.12));
+      const cell = 1 + (hash(x + r.x, y + r.y) - 0.5) * 0.05;
       for (let py = 0; py < PX; py++)
         for (let px = 0; px < PX; px++) {
-          let k = 1 + (hash(x * PX + px + r.x * PX, y * PX + py + r.y * PX) - 0.5) * (floor ? 0.09 : 0.14);
-          if (floor && open) {
-            const ex = Math.min(px, PX - 1 - px), ey = Math.min(py, PX - 1 - py);
-            const d = Math.min(
-              !isFloor(at(x - 1, y)) ? px : 9, !isFloor(at(x + 1, y)) ? PX - 1 - px : 9,
-              !isFloor(at(x, y - 1)) ? py : 9, !isFloor(at(x, y + 1)) ? PX - 1 - py : 9, ex + ey + 9,
-            );
-            if (d < 3) k *= 0.82 + d * 0.06;
-          }
-          if (!floor && (px === 0 || py === 0)) k *= 1.12;
+          const k = cell * (1 + (hash(x * PX + px + r.x * PX, y * PX + py + r.y * PX) - 0.5) * 0.05);
           const o = ((y * PX + py) * c.width + x * PX + px) * 4;
           img.data[o] = clamp(base[0] * k, 0, 255);
           img.data[o + 1] = clamp(base[1] * k, 0, 255);
@@ -104,6 +102,12 @@ function ringsPath(rings) {
   return p;
 }
 
+/** Rounded rectangle path. */
+function rrect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, r);
+}
+
 export async function initMap() {
   const { rooms, markers: rawMarkers } = await fetch('data/rooms.json').then((r) => r.json());
   const canvas = $('#map'), ctx = canvas.getContext('2d');
@@ -122,7 +126,7 @@ export async function initMap() {
     const v = votes.get(r.env ?? `room${r.data}`);
     const major = Object.entries(v).sort((a, b) => b[1] - a[1])[0][0];
     // interiors and sea or sewer rooms keep their own look inside a larger environment
-    r.zone = own === 'interior' || own === 'water' ? own : major;
+    r.zone = own === 'interior' || own === 'water' || (own === 'town' && /street|square|market|boardwalk|pier|waterfront|plaza/i.test(r.name)) ? own : major;
     r.path = r.rings?.length ? ringsPath(r.rings) : null;
     r.cx = r.x + r.w / 2;
     r.cy = r.y + r.h / 2;
@@ -136,12 +140,12 @@ export async function initMap() {
     r.markers = [];
   }
   const order = [...rooms].sort((a, b) => ZONE_ORDER.indexOf(a.zone) - ZONE_ORDER.indexOf(b.zone) || b.area - a.area);
-  for (const r of rooms) r.bitmap = renderRoom(r, r.zone);
+  for (const r of rooms) r.bitmap = renderRoom(r);
 
   const kinds = ['npc', 'foe', 'tree', 'obj'];
   const markers = rawMarkers.map(([k, name, x, y, ri]) => ({ kind: kinds[k], name, x, y, room: rooms[ri] }));
   for (const m of markers) m.room?.markers.push(m);
-  const show = { rooms: true, labels: true, doors: true, grid: true, npc: true, foe: true, tree: true, obj: true };
+  const show = { labels: true, contents: true, doors: true, grid: true, npc: false, foe: false, tree: false, obj: false };
 
   // ---- view --------------------------------------------------------------------------------------------------
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
@@ -181,43 +185,192 @@ export async function initMap() {
 
   // ---- drawing -----------------------------------------------------------------------------------------------
   function background(W, H, d) {
-    const g = ctx.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, Math.hypot(W, H) / 1.6);
-    g.addColorStop(0, '#141a22');
-    g.addColorStop(1, '#090b0f');
-    ctx.fillStyle = g;
+    ctx.fillStyle = '#10131a';
     ctx.fillRect(0, 0, W, H);
-    // world grid every 10 / 50 tiles
-    const step = scale >= 6 ? 10 : 50;
-    ctx.lineWidth = 1;
-    for (const [s, a] of [[step, 0.035], [step * 5, 0.06]]) {
-      if (s * scale < 24) continue;
-      ctx.strokeStyle = `rgba(160,190,230,${a})`;
-      ctx.beginPath();
-      for (let x = Math.floor(-ox / scale / s) * s; x * scale + ox < W / d; x += s) ctx.moveTo(Math.round((x * scale + ox) * d) + 0.5, 0), ctx.lineTo(Math.round((x * scale + ox) * d) + 0.5, H);
-      for (let y = Math.floor(-oy / scale / s) * s; y * scale + oy < H / d; y += s) ctx.moveTo(0, Math.round((y * scale + oy) * d) + 0.5), ctx.lineTo(W, Math.round((y * scale + oy) * d) + 0.5);
-      ctx.stroke();
-    }
+    // sparse specks fixed in the world, like the game map's backdrop
+    const step = 6;
+    if (step * scale < 10) return;
+    ctx.fillStyle = 'rgba(200,210,230,.07)';
+    const xa = Math.floor(-ox / scale / step), xb = Math.ceil((W / d - ox) / scale / step);
+    const ya = Math.floor(-oy / scale / step), yb = Math.ceil((H / d - oy) / scale / step);
+    for (let gy = ya; gy <= yb; gy++)
+      for (let gx = xa; gx <= xb; gx++) {
+        const v = hash(gx * 7 + 3, gy * 13 + 5);
+        if (v > 0.22) continue;
+        const px = (gx * step + hash(gx, gy) * step) * scale + ox, py = (gy * step + hash(gy, gx) * step) * scale + oy;
+        ctx.beginPath();
+        ctx.arc(px * d, py * d, (1.5 + v * 9) * d, 0, Math.PI * 2);
+        ctx.fill();
+      }
   }
 
   function visible(r, b) {
-    return (r.x + r.w) * scale + ox > 0 && r.x * scale + ox < b.width && (r.y + r.h) * scale + oy > 0 && r.y * scale + oy < b.height;
+    return (r.x + r.w) * scale + ox > -40 && r.x * scale + ox < b.width + 40 && (r.y + r.h) * scale + oy > -40 && r.y * scale + oy < b.height + 40;
+  }
+
+  function glyph(kind, px, py, size) {
+    const st = STYLE[kind];
+    ctx.beginPath();
+    if (st.shape === 'diamond') {
+      ctx.moveTo(px, py - size), ctx.lineTo(px + size, py), ctx.lineTo(px, py + size), ctx.lineTo(px - size, py);
+      ctx.closePath();
+    } else if (st.shape === 'tree') {
+      ctx.moveTo(px, py - size * 1.1), ctx.lineTo(px + size, py + size * 0.75), ctx.lineTo(px - size, py + size * 0.75);
+      ctx.closePath();
+    } else ctx.arc(px, py, size * 0.85, 0, Math.PI * 2);
   }
 
   function drawMarker(m, px, py, size) {
-    const st = MARKERS.find((s) => s.key === m.kind);
-    ctx.fillStyle = st.color;
-    ctx.strokeStyle = st.ring;
-    ctx.lineWidth = Math.max(1, size * 0.28);
-    ctx.beginPath();
-    if (st.shape === 'diamond') {
-      ctx.moveTo(px, py - size * 1.15), ctx.lineTo(px + size * 1.15, py), ctx.lineTo(px, py + size * 1.15), ctx.lineTo(px - size * 1.15, py);
-      ctx.closePath();
-    } else if (st.shape === 'tree') {
-      ctx.moveTo(px, py - size * 1.3), ctx.lineTo(px + size * 1.1, py + size * 0.7), ctx.lineTo(px - size * 1.1, py + size * 0.7);
-      ctx.closePath();
-    } else ctx.arc(px, py, size, 0, Math.PI * 2);
+    glyph(m.kind, px, py, size);
+    ctx.fillStyle = STYLE[m.kind].color;
+    ctx.strokeStyle = '#1b140c';
+    ctx.lineWidth = Math.max(1, size * 0.3);
     ctx.stroke();
     ctx.fill();
+  }
+
+  /** Frame along a room's outline: thin path-coloured edge outdoors, a stone wall around buildings. */
+  function frame(r) {
+    const kind = ZONES[r.zone].border, p = r.path;
+    const px = 1 / scale;
+    ctx.lineJoin = 'miter';
+    if (kind === 'path') {
+      ctx.strokeStyle = '#2a2015';
+      ctx.lineWidth = Math.max(0.3, 3.2 * px);
+      ctx.stroke(p);
+      ctx.strokeStyle = '#b8874a';
+      ctx.lineWidth = Math.max(0.16, 1.6 * px);
+      ctx.stroke(p);
+      return;
+    }
+    const wall = kind === 'rock' ? ['#18151b', '#6d6570', '#4f4853'] : ['#1a1815', '#aaa395', '#7f796d'];
+    const t = Math.max(0.42, 5 * px);
+    ctx.strokeStyle = wall[0];
+    ctx.lineWidth = t + Math.max(0.12, 2 * px);
+    ctx.stroke(p);
+    ctx.strokeStyle = wall[1];
+    ctx.lineWidth = t;
+    ctx.stroke(p);
+    if (scale >= 8) {
+      // brick joints
+      ctx.strokeStyle = wall[2];
+      ctx.lineWidth = t;
+      ctx.setLineDash([0.06, 0.44]);
+      ctx.stroke(p);
+      ctx.setLineDash([]);
+      ctx.strokeStyle = wall[2];
+      ctx.lineWidth = Math.max(0.03, 0.8 * px);
+      ctx.stroke(p);
+    }
+  }
+
+  /** Rows listed under a room's plaque: its objects, NPCs and trees, grouped by name. */
+  function contents(r) {
+    if (r.rows) return r.rows;
+    const groups = new Map();
+    for (const m of r.markers) {
+      if ((m.kind === 'foe' && m.name === '?') || EXIT_OBJECTS.has(m.name)) continue;
+      const k = m.kind + '|' + m.name;
+      const g = groups.get(k) ?? { kind: m.kind, name: m.name, n: 0 };
+      g.n++;
+      groups.set(k, g);
+    }
+    const order = ['obj', 'npc', 'tree', 'foe'];
+    return (r.rows = [...groups.values()].sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind) || a.name.localeCompare(b.name)));
+  }
+
+  // exits are drawn as doors already
+  const EXIT_OBJECTS = new Set(['Door', 'Gap', 'Doorway', 'Exit', 'Entrance']);
+  const MAX_ROWS = 6, ROW = 21, PANEL_W = 190;
+  /** Name plaque (and contents panel) of a room, or null if it doesn't fit. */
+  function plaque(r, withRows) {
+    const fs = (r === sel ? 17 : 15.5) * (scale < 5 ? 0.78 : 1);
+    ctx.font = `${fs}px Georgia, 'Times New Roman', serif`;
+    const lines = [];
+    for (const w of r.name.split(' ')) {
+      const l = lines.at(-1);
+      if (l && ctx.measureText(l + ' ' + w).width <= (scale < 5 ? 120 : 170)) lines[lines.length - 1] = l + ' ' + w;
+      else lines.push(w);
+    }
+    const lh = fs * 1.12;
+    const tw = Math.max(...lines.map((l) => ctx.measureText(l).width)) + 18;
+    const th = lines.length * lh + 6;
+    let rows = withRows ? contents(r) : [];
+    const more = rows.length > MAX_ROWS ? rows.length - (MAX_ROWS - 1) : 0;
+    if (more) rows = rows.slice(0, MAX_ROWS - 1);
+    const pw = rows.length || more ? Math.max(PANEL_W, tw + 16) : 0;
+    const ph = rows.length || more ? (rows.length + (more ? 1 : 0)) * (ROW + 2) + 8 : 0;
+    return { r, fs, lines, lh, tw, th, rows, more, pw, ph };
+  }
+
+  function drawPlaque(P, cx, cy) {
+    const { r, fs, lines, lh, tw, th, rows, more, pw, ph } = P;
+    const main = roomSlots(r)[r.zone === 'interior' ? 1 : 0];
+    const bg = mix(main, [16, 16, 14], 0.52), edge = mix(main, [255, 250, 230], 0.25);
+    const top = cy - (th + (ph ? ph - 6 : 0)) / 2;
+    const shadow = () => {
+      ctx.shadowColor = 'rgba(0,0,0,.55)';
+      ctx.shadowBlur = 8;
+      ctx.shadowOffsetY = 2;
+    };
+    ctx.save();
+    if (ph) {
+      shadow();
+      rrect(ctx, cx - pw / 2, top + th - 6, pw, ph, 7);
+      ctx.fillStyle = rgb(bg, 0.94);
+      ctx.fill();
+      ctx.shadowColor = 'transparent';
+      ctx.strokeStyle = rgb(edge, 0.35);
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+    shadow();
+    rrect(ctx, cx - tw / 2, top, tw, th, 4);
+    ctx.fillStyle = rgb(bg);
+    ctx.fill();
+    ctx.restore();
+    ctx.strokeStyle = r === sel ? '#ffd36b' : rgb(edge, 0.45);
+    ctx.lineWidth = r === sel ? 2 : 1;
+    rrect(ctx, cx - tw / 2 + 0.5, top + 0.5, tw - 1, th - 1, 4);
+    ctx.stroke();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `${fs}px Georgia, 'Times New Roman', serif`;
+    ctx.fillStyle = r === sel ? '#ffe7a8' : '#f3ead2';
+    lines.forEach((l, i) => ctx.fillText(l, cx, top + 3 + lh * (i + 0.5) + 1));
+    if (!ph) return;
+    ctx.textAlign = 'left';
+    ctx.font = '600 12.5px system-ui, sans-serif';
+    let y = top + th;
+    const rowAt = (fill, text, label, kind, count) => {
+      const x = cx - pw / 2 + 6, w = pw - 12;
+      ctx.fillStyle = fill;
+      ctx.fillRect(x, y, w, ROW);
+      ctx.fillStyle = 'rgba(255,255,255,.18)';
+      ctx.fillRect(x, y, w, 1);
+      if (kind) {
+        glyph(kind, x + 10, y + ROW / 2, 5);
+        ctx.fillStyle = text;
+        ctx.globalAlpha = 0.55;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+      ctx.fillStyle = text;
+      let s = label;
+      const room = w - (kind ? 26 : 10) - (count ? 30 : 0);
+      while (ctx.measureText(s).width > room && s.length > 3) s = s.slice(0, -2) + '…';
+      ctx.fillText(s, x + (kind ? 20 : 8), y + ROW / 2 + 0.5);
+      if (count) {
+        ctx.textAlign = 'right';
+        ctx.globalAlpha = 0.7;
+        ctx.fillText('×' + count, x + w - 6, y + ROW / 2 + 0.5);
+        ctx.globalAlpha = 1;
+        ctx.textAlign = 'left';
+      }
+      y += ROW + 2;
+    };
+    for (const g of rows) rowAt(STYLE[g.kind].color, STYLE[g.kind].text, g.name, g.kind, g.n > 1 ? g.n : 0);
+    if (more) rowAt('rgba(255,255,255,.12)', '#e8e0c8', `+ ${more} more`, null, 0);
   }
 
   function draw() {
@@ -228,40 +381,29 @@ export async function initMap() {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     background(W, H, d);
     const vis = order.filter((r) => visible(r, b));
-    const world = () => ctx.setTransform(scale * d, 0, 0, scale * d, ox * d, oy * d);
+    ctx.setTransform(scale * d, 0, 0, scale * d, ox * d, oy * d);
 
-    // drop shadows, then rooms
-    world();
-    ctx.fillStyle = 'rgba(0,0,0,.45)';
-    const sh = Math.max(0.35, 3 / scale);
+    // shadows under the rooms, then floors, grid and frames
+    ctx.fillStyle = 'rgba(0,0,0,.5)';
+    const sh = Math.max(0.3, 4 / scale);
     for (const r of vis) {
       if (!r.path) continue;
       ctx.save();
-      ctx.translate(sh, sh);
+      ctx.translate(sh * 0.6, sh);
       ctx.fill(r.path, 'evenodd');
       ctx.restore();
     }
     ctx.imageSmoothingEnabled = scale < PX;
     ctx.imageSmoothingQuality = 'high';
     for (const r of vis) {
-      if (r.tiles) {
-        if (r === sel) {
-          // glow around the room's drawn shape (floor and walls)
-          ctx.save();
-          ctx.shadowColor = '#ffcf5acc';
-          ctx.shadowBlur = 18 * d;
-          ctx.drawImage(r.bitmap, r.x, r.y, r.w, r.h);
-          ctx.restore();
-        }
-        ctx.drawImage(r.bitmap, r.x, r.y, r.w, r.h);
-      } else {
+      if (r.tiles) ctx.drawImage(r.bitmap, r.x, r.y, r.w, r.h);
+      else {
         ctx.fillStyle = 'rgba(120,130,140,.5)';
         ctx.fillRect(r.x + 1, r.y + 1, r.w - 2, r.h - 2);
       }
     }
-    // tile grid inside rooms when zoomed in
-    if (show.grid && scale >= 14) {
-      ctx.strokeStyle = 'rgba(0,0,0,.13)';
+    if (show.grid && scale >= 5) {
+      ctx.strokeStyle = `rgba(20,16,10,${clamp((scale - 5) / 20, 0.08, 0.26)})`;
       ctx.lineWidth = 1 / scale;
       for (const r of vis) {
         if (!r.path) continue;
@@ -274,39 +416,48 @@ export async function initMap() {
         ctx.restore();
       }
     }
-    // outlines
-    for (const r of vis) {
-      if (!r.path) continue;
-      const hi = r === sel || r === hover?.room;
-      ctx.lineWidth = (r === sel ? 2 : hi ? 2 : 1.25) / scale;
-      ctx.strokeStyle = r === sel ? '#ffd36b' : hi ? '#fff8' : ZONES[r.zone].edge;
-      ctx.stroke(r.path);
+    for (const r of vis) if (r.path) frame(r);
+    if (hover?.room?.path && hover.room !== sel) {
+      ctx.strokeStyle = 'rgba(255,255,255,.55)';
+      ctx.lineWidth = 2 / scale;
+      ctx.stroke(hover.room.path);
+    }
+    if (sel?.path) {
+      ctx.save();
+      ctx.shadowColor = '#ffcf5a';
+      ctx.shadowBlur = 16 * d;
+      ctx.strokeStyle = '#ffd36b';
+      ctx.lineWidth = 3 / scale;
+      ctx.stroke(sel.path);
+      ctx.restore();
     }
 
-    // doors, markers and labels in screen space
+    // doors, markers and plaques in screen space
     ctx.setTransform(d, 0, 0, d, 0, 0);
     const sx = (x) => x * scale + ox, sy = (y) => y * scale + oy;
-    if (show.doors && scale >= 3) {
-      const s = clamp(scale * 0.32, 2.5, 7);
+    if (show.doors && scale >= 4) {
+      const s = clamp(scale * 0.22, 2.5, 6);
       for (const r of vis)
         for (const e of r.exits) {
           const px = sx(e.x + 0.5), py = sy(e.y + 0.5);
-          const far = Math.hypot(rooms[e.to].cx - e.x, rooms[e.to].cy - e.y) > Math.max(rooms[e.to].w, r.w) * 1.5 + 6;
-          const hot = hover?.door === e;
-          ctx.beginPath();
-          ctx.arc(px, py, hot ? s * 1.35 : s, 0, Math.PI * 2);
-          ctx.fillStyle = far ? '#5ad1ff' : '#f4f1e8';
-          ctx.strokeStyle = '#0b1218';
+          const to = rooms[e.to];
+          const far = Math.hypot(to.cx - e.x, to.cy - e.y) > Math.max(to.w, r.w) * 1.5 + 6;
+          const k = hover?.door === e ? 1.4 : 1;
+          rrect(ctx, px - s * k, py - s * k, 2 * s * k, 2 * s * k, s * 0.5);
+          ctx.fillStyle = far ? '#6cc8f0' : '#efe3c4';
+          ctx.strokeStyle = '#2a1f12';
           ctx.lineWidth = Math.max(1, s * 0.35);
           ctx.stroke();
           ctx.fill();
-          if (far && scale >= 6) {
-            // a portal glyph: the target is elsewhere (stairs, ladders, ferries)
-            ctx.strokeStyle = '#0b1218';
-            ctx.lineWidth = Math.max(1, s * 0.28);
+          if (scale >= 10) {
+            // a little arch
             ctx.beginPath();
-            ctx.moveTo(px - s * 0.45, py + s * 0.35), ctx.lineTo(px - s * 0.45, py - s * 0.05), ctx.lineTo(px, py - s * 0.05);
-            ctx.lineTo(px, py - s * 0.45), ctx.lineTo(px + s * 0.45, py - s * 0.45);
+            ctx.moveTo(px - s * 0.45 * k, py + s * 0.55 * k);
+            ctx.lineTo(px - s * 0.45 * k, py - s * 0.05 * k);
+            ctx.arc(px, py - s * 0.05 * k, s * 0.45 * k, Math.PI, 0);
+            ctx.lineTo(px + s * 0.45 * k, py + s * 0.55 * k);
+            ctx.strokeStyle = far ? '#123446' : '#5a4528';
+            ctx.lineWidth = Math.max(1, s * 0.25);
             ctx.stroke();
           }
         }
@@ -317,8 +468,10 @@ export async function initMap() {
       placed.push([x, y, w, h]);
       return true;
     };
-    if (scale >= 2.5) {
-      const size = clamp(scale * 0.3, 2.2, 7);
+    // marker dots (off by default; the plaques list the same things)
+    const dots = MARKERS.some((m) => show[m.key]);
+    if (dots && scale >= 2.5) {
+      const size = clamp(scale * 0.3, 2.4, 7);
       const labelled = [];
       for (const r of vis)
         for (const m of r.markers) {
@@ -338,38 +491,41 @@ export async function initMap() {
         ctx.strokeStyle = '#000c';
         ctx.lineWidth = 3;
         ctx.strokeText(m.name, px, py + size + 3);
-        ctx.fillStyle = MARKERS.find((s) => s.key === m.kind).color;
+        ctx.fillStyle = STYLE[m.kind].color;
         ctx.fillText(m.name, px, py + size + 3);
       }
     }
+    // the marker picked from the sidebar or search, even when its layer is hidden
+    const focus = hover?.marker;
+    if (focus && !show[focus.kind]) {
+      const px = sx(focus.x + 0.5), py = sy(focus.y + 0.5), size = clamp(scale * 0.32, 4, 8);
+      ctx.beginPath();
+      ctx.arc(px, py, size * 2.2, 0, Math.PI * 2);
+      ctx.strokeStyle = '#ffd36b';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      drawMarker(focus, px, py, size);
+    }
     if (show.labels) {
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.lineJoin = 'round';
-      // big rooms first, so they win collisions
-      for (const r of [...vis].sort((a, b) => (b === sel) - (a === sel) || b.area - a.area)) {
-        const fs = clamp(Math.sqrt(r.area) * scale * 0.11, 9.5, 17);
-        if (r !== sel && Math.sqrt(r.area) * scale < 30) continue;
-        ctx.font = `${r === sel ? 700 : 600} ${fs}px Georgia, 'Times New Roman', serif`;
-        const words = r.name.split(' ');
-        const maxW = Math.max(60, Math.sqrt(r.area) * scale * 0.9);
-        const lines = [];
-        for (const w of words) {
-          const l = lines.at(-1);
-          if (l && ctx.measureText(l + ' ' + w).width <= maxW) lines[lines.length - 1] = l + ' ' + w;
-          else lines.push(w);
+      const withRows = show.contents && scale >= 16;
+      // selected room first, then big rooms, so they win collisions
+      const ranked = [...vis].sort((a, b) => (b === sel) - (a === sel) || b.area - a.area);
+      for (const r of ranked) {
+        const span = Math.sqrt(r.area) * scale;
+        if (r !== sel && span < (scale < 5 ? 26 : 42)) continue;
+        let P = plaque(r, withRows && (r === sel || span >= 110));
+        const cx = sx(r.cx), cy = sy(r.cy);
+        const fits = (Q) => {
+          const hgt = Q.th + (Q.ph ? Q.ph - 6 : 0), wid = Math.max(Q.tw, Q.pw);
+          return free(cx - wid / 2, cy - hgt / 2, wid, hgt);
+        };
+        if (!fits(P)) {
+          // fall back to the bare name
+          if (!P.ph) continue;
+          P = plaque(r, false);
+          if (!fits(P)) continue;
         }
-        const lh = fs * 1.1, tw = Math.max(...lines.map((l) => ctx.measureText(l).width));
-        const px = sx(r.cx), py = sy(r.cy) - (scale >= 18 ? Math.min(r.h * scale * 0.3, 40) : 0);
-        if (!free(px - tw / 2 - 3, py - (lines.length * lh) / 2 - 2, tw + 6, lines.length * lh + 4)) continue;
-        lines.forEach((l, i) => {
-          const y = py + (i - (lines.length - 1) / 2) * lh;
-          ctx.strokeStyle = 'rgba(8,10,14,.85)';
-          ctx.lineWidth = 3.5;
-          ctx.strokeText(l, px, y);
-          ctx.fillStyle = r === sel ? '#ffe39a' : '#f3efe4';
-          ctx.fillText(l, px, y);
-        });
+        drawPlaque(P, cx, cy);
       }
     }
     drawMini();
@@ -443,7 +599,7 @@ export async function initMap() {
     if (show.doors && scale >= 3)
       for (const r of order)
         for (const e of r.exits) if (Math.hypot((e.x + 0.5) * scale + ox - mx, (e.y + 0.5) * scale + oy - my) <= R) (door = e), (room ??= r);
-    if (scale >= 2.5) {
+    if (scale >= 2.5 && MARKERS.some((m) => show[m.key])) {
       let best = R;
       for (const m of markers) {
         if (!show[m.kind]) continue;
@@ -559,12 +715,13 @@ export async function initMap() {
   const counts = Object.fromEntries(kinds.map((k) => [k, markers.filter((m) => m.kind === k).length]));
   const layerDefs = [
     ...MARKERS.map((m) => ({ key: m.key, label: m.label, chip: `<span class="chip ${m.shape === 'diamond' ? 'dm' : m.shape === 'tree' ? 'sq' : ''}" style="background:${m.color}"></span>`, n: counts[m.key] })),
+    { key: 'contents', label: 'Room contents', chip: '<span class="chip sq" style="background:#8fd8b0"></span>' },
     { key: 'doors', label: 'Doors', chip: '<span class="chip" style="background:#f4f1e8"></span>' },
     { key: 'labels', label: 'Room names', chip: '<span class="chip sq" style="background:#f3efe4"></span>' },
     { key: 'grid', label: 'Tile grid', chip: '<span class="chip sq" style="background:#556"></span>' },
   ];
   $('#layers').innerHTML = layerDefs
-    .map((l) => `<label><input type="checkbox" data-k="${l.key}" checked>${l.chip}${l.label}${l.n != null ? ` <small>${l.n}</small>` : ''}</label>`)
+    .map((l) => `<label><input type="checkbox" data-k="${l.key}"${show[l.key] ? ' checked' : ''}>${l.chip}${l.label}${l.n != null ? ` <small>${l.n}</small>` : ''}</label>`)
     .join('');
   $('#layers').onchange = (e) => {
     show[e.target.dataset.k] = e.target.checked;
