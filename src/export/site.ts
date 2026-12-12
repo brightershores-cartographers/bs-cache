@@ -1,5 +1,5 @@
 // Map data for the static site (web/index.html): rooms with their floor outline, a compact elevation grid,
-// exits to other rooms, and NPC / object markers.
+// fences, exits to other rooms, and NPC / object markers.
 
 import type { GameFiles } from '../bundles.ts';
 import type { Datatable } from '../datatable.ts';
@@ -27,6 +27,8 @@ export interface SiteRoom {
   ground?: string;
   /** floor outline rings in world tiles, outer ring first */
   rings?: [number, number][][];
+  /** fences as straight segments [x0, y0, x1, y1] along tile edges, in world tiles */
+  fences?: [number, number, number, number][];
   /** exits: target room index and the exit tile in world tiles */
   exits: { to: number; x: number; y: number }[];
 }
@@ -46,7 +48,10 @@ export function siteMap(dt: Datatable, files: GameFiles): { rooms: SiteRoom[]; m
     const g = roomGrid(files, r);
     const out: SiteRoom = { name: r.name, x: r.x - 1, y: r.y - 1, w: r.width, h: r.height, env: roomEnvironment(files, r), data: r.data, exits: [] };
     if (g) {
-      const mask = roomMask(g.width, g.height, g.cells, roomMapCells(dt, r));
+      const cells = roomMapCells(dt, r);
+      const mask = roomMask(g.width, g.height, g.cells, cells);
+      const fences = cells ? fenceLines(cells, out.x, out.y) : [];
+      if (fences.length) out.fences = fences;
       out.tiles = g.cells
         .map((c, i) => {
           const l = Math.min(level(c), 25);
@@ -96,4 +101,42 @@ export function siteMap(dt: Datatable, files: GameFiles): { rooms: SiteRoom[]; m
   for (const m of npcMarkers(dt, files, found).markers) push([m.name ? 0 : 1, m.name ?? '?', m.x, m.y, index.get(m.room)!]);
   for (const m of objectMarkers(dt, files, found)) push([TREE.test(m.name ?? '') ? 2 : 3, m.name ?? '?', m.x, m.y, index.get(m.room)!]);
   return { rooms, markers };
+}
+
+/** map block code of the tiles on both sides of a fence (rooms.ts → roomMapCells) */
+const FENCE = 0xc;
+
+/**
+ * Fences from a room's map block. A fence runs along tile edges and the tiles on both sides of it carry the fence
+ * code, so a fence shows up as a band two tiles wide. Its line goes through the tile corners that have fence tiles
+ * on all four sides; that line stops one tile short of each end of the band, so free ends are extended by one.
+ * Returns maximal straight segments in world tiles (grid cell + origin).
+ */
+export function fenceLines(cells: Map<string, number>, ox: number, oy: number): [number, number, number, number][] {
+  const fence = (x: number, y: number) => cells.get(`${x},${y}`) === FENCE;
+  const on = new Set<string>();
+  for (const [k, v] of cells) {
+    if (v !== FENCE) continue;
+    const [x, y] = k.split(',').map(Number) as [number, number];
+    // corner at the bottom-right of this tile
+    if (fence(x + 1, y) && fence(x, y + 1) && fence(x + 1, y + 1)) on.add(`${x + 1},${y + 1}`);
+  }
+  const has = (x: number, y: number) => on.has(`${x},${y}`);
+  const out: [number, number, number, number][] = [];
+  for (const k of on) {
+    const [x, y] = k.split(',').map(Number) as [number, number];
+    for (const [dx, dy] of [[1, 0], [0, 1]] as const) {
+      // start of a run in this direction
+      if (has(x - dx, y - dy) || !has(x + dx, y + dy)) continue;
+      let n = 1;
+      while (has(x + dx * (n + 1), y + dy * (n + 1))) n++;
+      let [ax, ay, bx, by] = [x, y, x + dx * n, y + dy * n];
+      // free ends: no other run continues from them
+      const free = (px: number, py: number) => !has(px + dy, py + dx) && !has(px - dy, py - dx);
+      if (free(ax, ay)) (ax -= dx), (ay -= dy);
+      if (free(bx, by)) (bx += dx), (by += dy);
+      out.push([ax + ox, ay + oy, bx + ox, by + oy]);
+    }
+  }
+  return out;
 }

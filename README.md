@@ -18,8 +18,9 @@ node src/cli.ts site                      # out/site: static browser (map, textu
 
 The site's map is styled after the in-game world map: each room's floor outline on a tile grid, ground coloured by
 the room's ground slots (paths and grass, street cobbles, interior floors), stone frames around buildings, and a
-name plaque listing the room's objects and NPCs. It also has doors between rooms (click one to go through), optional
-NPC / object / tree dots, search over rooms and marker names, a minimap, and shareable views in the URL
+name plaque listing the room's objects and NPCs, fences drawn as rails. It also has doors between rooms (click one to go
+through), NPC / object / tree markers drawn with the game's own icons (picked by kind and name), search over rooms
+and marker names, a minimap, and shareable views in the URL
 (`#rooms/<x>/<y>/<zoom>/<room>`). Slot colours are picked per kind of area, since the ground textures aren't
 linked to rooms yet.
 
@@ -92,8 +93,9 @@ layout was chosen by how smooth the decoded sample textures came out, and checke
   filled. Rooms on higher ground (many caves, some clearings: walkable cells at 5-9) use their most common level
   below the top one as the base instead of 1.
 - the room's map drawing in its datatable record: after the grid size, `0x9105`, a struct, a list of 2x2 block
-  positions and one int per block with a byte per tile (9 = open, 1/8 = wall, b = solid fixture). Whatever the
-  walls enclose is added to the floor.
+  positions and one int per block with a byte per tile (9 = open, 1/8 = wall, b = solid fixture, c = fence).
+  Whatever the walls enclose is added to the floor. A fence lies on tile edges and the tiles on both sides of it
+  are marked c, so it shows as a band two tiles wide; the site draws the line through the band's middle.
 
 **Meshes** (assetBundle5, little-endian unlike everything else). A vertex buffer then u16 indices; counts aren't
 stored and are recovered from the data. Stride 28 (static) or 36 (skinned): position f32×3, normal 3×10-bit,

@@ -35,6 +35,33 @@ const MARKERS = [
 ];
 const STYLE = Object.fromEntries(MARKERS.map((m) => [m.key, m]));
 
+// Marker icons: the game's own item and profession art (assetBundle3 image index), picked by marker kind and,
+// for objects and NPCs, by name. The first matching rule wins.
+const ICON_IMAGES = {
+  talk: 3968, guard: 2595, foe: 3027, tree: 6920, bank: 8143, portal: 2377, ore: 5973, chest: 3484, board: 7087,
+  clue: 2531, fire: 5267, cook: 9424, craft: 2543, plant: 10098, look: 872,
+};
+const OBJECT_ICONS = [
+  ['bank', /Bank$/],
+  ['portal', /Portal Stone|^To [A-Z]|Exit Tower/],
+  ['clue', /Stakeout|Footprints|Interrogation|Forensics|Forgery|Evidence|Booking|Casework|Divination|Indentation/],
+  ['board', /Board$|Bounty|Certificate|Paper$|Book$|Files|Document|Portrait|Paintings|Quill/],
+  ['fire', /Forge|Brazier|Fire|Grill|Stove|Oven|Candelabra|Shooter/],
+  ['cook', /Pastry|Chicken|Eggs|Fridge|Sauce|Pan$|Ice Box/],
+  ['craft', /Table$|Station|Workbench|Tub$|Stump|Machine|Crank|Wheel|Socket|Points|Track|Rope|Shovel|Materials|Cart$/],
+  ['ore', /Ore$|Tourmaline|Andesite|Basalt|^Silver$|Shinerium|Purpladium|^Flint$|Rock$|Boulder|Crystal|Jade$|Scrap Metal/],
+  ['chest', /Trunk|Chest|Crate|Box|Treasure|Wardrobe|Drawers|Cabinet|Sideboard|Dresser|Bin$|Barrel|Jar$|Receptacle|Filing|Rubbish|Junk/],
+  ['plant', /fern|Plant|Root|berries|fruit|Nettle|Sage|Orchid|Thistle|Leek|Globeplant|Chestnuts|Wrack|Patch|Pot$|Seedling|Flower/],
+];
+function iconKey(kind, name) {
+  if (kind === 'tree' || kind === 'foe') return kind;
+  if (kind === 'npc') return /Guard/.test(name) ? 'guard' : 'talk';
+  return (OBJECT_ICONS.find(([, re]) => re.test(name)) ?? ['look'])[0];
+}
+const iconUrl = (key) => `images/${ICON_IMAGES[key]}_2.webp`;
+/** layer list and legend: one icon per marker kind */
+const KIND_ICON = { obj: 'chest', npc: 'talk', tree: 'tree', foe: 'foe' };
+
 const mix = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const esc = (s) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -145,7 +172,27 @@ export async function initMap() {
 
   const kinds = ['npc', 'foe', 'tree', 'obj'];
   const markers = rawMarkers.map(([k, name, x, y, ri]) => ({ kind: kinds[k], name, x, y, room: rooms[ri] }));
-  for (const m of markers) m.room?.markers.push(m);
+  for (const m of markers) (m.icon = iconKey(m.kind, m.name)), m.room?.markers.push(m);
+  // icons, downscaled once (drawing the full-size art at 20 px every frame looks grainy)
+  const icons = {};
+  for (const key of Object.keys(ICON_IMAGES)) {
+    const img = new Image();
+    img.onload = () => {
+      let c = img, w = img.naturalWidth, h = img.naturalHeight;
+      while (Math.max(w, h) > 128) {
+        const n = document.createElement('canvas');
+        n.width = w = Math.ceil(w / 2);
+        n.height = h = Math.ceil(h / 2);
+        const x = n.getContext('2d');
+        x.imageSmoothingQuality = 'high';
+        x.drawImage(c, 0, 0, w, h);
+        c = n;
+      }
+      icons[key] = c;
+      request();
+    };
+    img.src = iconUrl(key);
+  }
   const show = { labels: true, contents: true, doors: true, grid: true, npc: true, foe: true, tree: true, obj: true };
 
   // ---- view --------------------------------------------------------------------------------------------------
@@ -221,7 +268,23 @@ export async function initMap() {
     } else ctx.arc(px, py, size * 0.85, 0, Math.PI * 2);
   }
 
+  /** An icon centred on (px, py), fitted in a box of side s; false if it isn't loaded yet. */
+  function drawIcon(key, px, py, s) {
+    const c = icons[key];
+    if (!c) return false;
+    const k = s / Math.max(c.width, c.height);
+    ctx.drawImage(c, px - (c.width * k) / 2, py - (c.height * k) / 2, c.width * k, c.height * k);
+    return true;
+  }
+
   function drawMarker(m, px, py, size) {
+    const s = size * 3.2;
+    // a soft dark disc keeps light icons readable on pale floors
+    ctx.beginPath();
+    ctx.arc(px, py, s * 0.5, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(12,10,8,.38)';
+    ctx.fill();
+    if (drawIcon(m.icon, px, py, s)) return;
     glyph(m.kind, px, py, size);
     ctx.fillStyle = STYLE[m.kind].color;
     ctx.strokeStyle = '#1b140c';
@@ -345,13 +408,13 @@ export async function initMap() {
     ctx.textAlign = 'left';
     ctx.font = '600 12.5px system-ui, sans-serif';
     let y = top + th;
-    const rowAt = (fill, text, label, kind, count) => {
+    const rowAt = (fill, text, label, kind, count, icon) => {
       const x = cx - pw / 2 + 6, w = pw - 12;
       ctx.fillStyle = fill;
       ctx.fillRect(x, y, w, ROW);
       ctx.fillStyle = 'rgba(255,255,255,.18)';
       ctx.fillRect(x, y, w, 1);
-      if (kind) {
+      if (kind && !drawIcon(icon, x + 10, y + ROW / 2, 16)) {
         glyph(kind, x + 10, y + ROW / 2, 5);
         ctx.fillStyle = text;
         ctx.globalAlpha = 0.55;
@@ -372,7 +435,7 @@ export async function initMap() {
       }
       y += ROW + 2;
     };
-    for (const g of rows) rowAt(STYLE[g.kind].color, STYLE[g.kind].text, g.name, g.kind, g.n > 1 ? g.n : 0);
+    for (const g of rows) rowAt(STYLE[g.kind].color, STYLE[g.kind].text, g.name, g.kind, g.n > 1 ? g.n : 0, iconKey(g.kind, g.name));
     if (more) rowAt('rgba(255,255,255,.12)', '#e8e0c8', `+ ${more} more`, null, 0);
   }
 
@@ -418,6 +481,21 @@ export async function initMap() {
         ctx.stroke();
         ctx.restore();
       }
+    }
+    if (scale >= 3) {
+      // fences: dark edge, then wooden rails with a gap between posts, like the game map
+      const px = 1 / scale;
+      ctx.beginPath();
+      for (const r of vis) for (const [ax, ay, bx, by] of r.fences ?? []) ctx.moveTo(ax, ay), ctx.lineTo(bx, by);
+      ctx.lineCap = 'butt';
+      ctx.strokeStyle = 'rgba(40,24,10,.85)';
+      ctx.lineWidth = Math.max(0.09, 3.4 * px);
+      ctx.stroke();
+      ctx.strokeStyle = '#a3713f';
+      ctx.lineWidth = Math.max(0.05, 1.8 * px);
+      ctx.setLineDash(scale >= 10 ? [0.42, 0.08] : []);
+      ctx.stroke();
+      ctx.setLineDash([]);
     }
     for (const r of vis) if (r.path) frame(r);
     if (hover?.room?.path && hover.room !== sel) {
@@ -496,7 +574,7 @@ export async function initMap() {
     // marker dots
     const dots = MARKERS.some((m) => show[m.key]);
     if (dots && scale >= 2.5) {
-      const size = clamp(scale * 0.3, 2.4, 7);
+      const size = clamp(scale * 0.3, 3, 9.5);
       const labelled = [];
       for (const r of vis)
         for (const m of r.markers) {
@@ -647,16 +725,13 @@ export async function initMap() {
       const k = m.kind + '|' + m.name;
       (groups.get(k) ?? groups.set(k, []).get(k)).push(m);
     }
-    const chip = (kind) => {
-      const st = MARKERS.find((s) => s.key === kind);
-      return `<span class="chip ${st.shape === 'diamond' ? 'dm' : st.shape === 'tree' ? 'sq' : ''}" style="background:${st.color}"></span>`;
-    };
+    const chip = (kind, name) => `<img class="ico" src="${iconUrl(iconKey(kind, name))}" alt="">`;
     const items = [...groups.values()].sort((a, b) => kinds.indexOf(a[0].kind) - kinds.indexOf(b[0].kind) || a[0].name.localeCompare(b[0].name));
     const exits = [...new Map(r.exits.map((e) => [e.to, e])).values()];
     info.innerHTML = `<div class="title">${esc(r.name)}</div>
       <div class="sub">${ZONES[r.zone].label} · tile ${r.x + 1}, ${r.y + 1} · ${r.w - 2}×${r.h - 2} · bundle-2 entry ${r.data}</div>
       ${exits.length ? `<ul>${exits.map((e, i) => `<li data-exit="${i}"><span class="chip" style="background:#5ad1ff"></span>${esc(rooms[e.to].name)}<span class="n">exit</span></li>`).join('')}</ul>` : ''}
-      ${items.length ? `<ul>${items.map((g, i) => `<li data-m="${i}">${chip(g[0].kind)}${esc(g[0].name)}<span class="n">${g.length > 1 ? '×' + g.length : ''}</span></li>`).join('')}</ul>` : '<div class="hint">No markers decoded in this room.</div>'}`;
+      ${items.length ? `<ul>${items.map((g, i) => `<li data-m="${i}">${chip(g[0].kind, g[0].name)}${esc(g[0].name)}<span class="n">${g.length > 1 ? '×' + g.length : ''}</span></li>`).join('')}</ul>` : '<div class="hint">No markers decoded in this room.</div>'}`;
     info.querySelectorAll('[data-exit]').forEach((li) => (li.onclick = () => select(rooms[exits[+li.dataset.exit].to], true)));
     info.querySelectorAll('[data-m]').forEach((li) => {
       const g = items[+li.dataset.m];
@@ -696,9 +771,9 @@ export async function initMap() {
           li.innerHTML = `<span class="chip sq" style="background:rgb(${z.floor})"></span>${esc(o.room.name)}<small>${z.label}</small>`;
           li.onclick = () => select(o.room, true);
         } else {
-          const g = o.group, st = MARKERS.find((s) => s.key === g[0].kind);
+          const g = o.group;
           const where = [...new Set(g.map((m) => m.room?.name))];
-          li.innerHTML = `<span class="chip" style="background:${st.color}"></span>${esc(g[0].name)}<small>${g.length > 1 ? g.length + ' × ' : ''}${esc(where.length > 1 ? where.length + ' rooms' : where[0] ?? '')}</small>`;
+          li.innerHTML = `<img class="ico" src="${iconUrl(iconKey(g[0].kind, g[0].name))}" alt="">${esc(g[0].name)}<small>${g.length > 1 ? g.length + ' × ' : ''}${esc(where.length > 1 ? where.length + ' rooms' : where[0] ?? '')}</small>`;
           let k = 0;
           li.onclick = () => {
             const m = g[k++ % g.length];
@@ -718,7 +793,7 @@ export async function initMap() {
   // layer toggles
   const counts = Object.fromEntries(kinds.map((k) => [k, markers.filter((m) => m.kind === k).length]));
   const layerDefs = [
-    ...MARKERS.map((m) => ({ key: m.key, label: m.label, chip: `<span class="chip ${m.shape === 'diamond' ? 'dm' : m.shape === 'tree' ? 'sq' : ''}" style="background:${m.color}"></span>`, n: counts[m.key] })),
+    ...MARKERS.map((m) => ({ key: m.key, label: m.label, chip: `<img class="ico" src="${iconUrl(KIND_ICON[m.key])}" alt="">`, n: counts[m.key] })),
     { key: 'contents', label: 'Room contents', chip: '<span class="chip sq" style="background:#8fd8b0"></span>' },
     { key: 'doors', label: 'Doors', chip: '<span class="chip" style="background:#f4f1e8"></span>' },
     { key: 'labels', label: 'Room names', chip: '<span class="chip sq" style="background:#f3efe4"></span>' },
